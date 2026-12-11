@@ -1,68 +1,20 @@
 # ACDC
 
-> Part of the [AWITHI](https://github.com/awithi-co) family — *AI with AI*. ACDC = **A**gent **C**ontext **D**elivery **C**hannel — AC ↔ DC, context flowing both ways.
+[![Tests](https://github.com/awithi-co/acdc/actions/workflows/test.yml/badge.svg)](https://github.com/awithi-co/acdc/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Let your open Claude Code and Codex sessions talk to each other.**
+
+Ask Claude to review a design with Codex, or the other way round. ACDC finds the session that is already open, you pick it once, and the two agents exchange questions and reviews while each keeps its own conversation. No copy-paste, no server, no extra API key, no message database.
+
+It also brings back what a past session decided, so a new session, or the other agent, can pick up where the last one stopped.
 
 **Read this in:** English · [한국어](README.ko.md)
 
-The context of a coding-agent session — what you decided, what's already tried, where you left off — is the most valuable thing in the room. It's also fragile: rate limits stop you mid-flow, compaction leaves the agent foggy on earlier turns, and the trail goes cold across days.
+<!-- DEMO: put assets/demo.gif here (30–45 s, under 5 MB). The recording script is in the pull request that added this comment. -->
 
-ACDC reads your local Claude Code and Codex sessions to put the context back where you need it.
+## Quick start
 
-## What ACDC does
-
-| Skill | What it does | Example invocation |
-|-------|--------------|--------------------|
-| `resume-codex-session` (Claude side) / `resume-claude-session` (Codex side) | Cross-agent handoff: read the prior session and current repo state, then hand a structured summary to the new agent so it continues rather than echoes the last few messages. | "resume the codex session called api-refactor" |
-| `recall-session` | Self-recall: look up your own past session by name or UUID. Returns a timeline summary — what you decided, what changed, where you left off. | "show me yesterday's api-refactor session" |
-| `recall-context` | Topic search: find where you discussed something across your sessions, even pre-compaction in the current one. | "where did we decide on the ACDC name" |
-| `collaborate` | Discover another running CLI session, confirm the counterpart once, and exchange questions and reviews while preserving both conversations. | "Discuss this design with Codex" |
-
-Six skills per agent, each plugin self-contained.
-
-## CLI collaboration
-
-Install the updated plugins, open `claude` and `codex` normally, and ask either one to collaborate. ACDC discovers available sessions and asks which one to connect; follow-ups keep that selection. No session UUID, Python launcher, port configuration, or Claude channel flag is needed for the automatic CLI path. Initial plugin/tool trust still applies.
-
-Verified with Claude Code 2.1.314 and Codex 0.166.0 on Linux; the same pair is verified on macOS with Claude Code 2.1.317. Claude receives through a bundled background hook; Codex uses its existing shared daemon and native queue. Discovery and waiting do not call a model. Message bodies are held only in a bounded live-session buffer, never an ACDC message database. The MCP runtime requires uv/Python 3.11+. See [delivery semantics, permissions, and supported modes](RELAY.md). Desktop support is not yet claimed.
-
-## Knowledge: OKF
-
-Recall is continuity within a session's lifetime. Some of what a session produces should outlive it — the choice you made and the two you rejected, the rule an incident earned, the term the work defined. Two skills write those into an [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog) (OKF) v0.2 bundle: a directory of markdown files whose frontmatter is the metadata and whose `.md` links are the graph edges.
-
-| Skill | What it does | Example invocation |
-|-------|--------------|--------------------|
-| `okf-write` | Author or fix one document as OKF, then validate the bundle. | "add a doc about the retry policy to the knowledge base" |
-| `okf-distill` | Read finished Claude Code and Codex sessions and write what should outlive them as nodes. | "distill the api-refactor session into the knowledge base" |
-
-**Node types — three, and no fourth.**
-
-| Type | Records | Must contain |
-|------|---------|--------------|
-| `Decision` | A choice the work made | what was decided, why, which alternatives were rejected |
-| `Lesson` | A rule the work earned | the rule, and the incident that proves it |
-| `Concept` | A thing or term the work defined | the definition, and why it matters |
-
-There is deliberately no "current state" node. A record of where the work stands is false within days; the decision that produced it stays true. `okf-distill` rewrites such candidates as the decision behind them, or drops them.
-
-**Provenance.** Each node records where it came from, in the fields OKF v0.2 §5 names: `sources` entries carrying a required `resource` URI — a session becomes `claude-session://<name-or-id>` or `codex-session://<name-or-id>` — and `generated: { by, at }`. `okf_node.py` writes both, so a node can always be traced back to the session it came from.
-
-**Names.** The three roles are fixed; their names follow the bundle. A knowledge base that already calls its lessons `Finding` keeps doing so — the skill reads the existing documents first and only an empty bundle gets the default `Decision` / `Lesson` / `Concept`. Links are written file-relative so that Obsidian's graph view resolves them too; OKF accepts both forms, Obsidian only that one.
-
-**Where the bundle lives.** `.acdc/okf.json` at the repo root holds one key:
-
-```json
-{"bundle": "docs/knowledge"}
-```
-
-Both skills read it, and write it once (after asking) when it is missing.
-
-**Validation.** `okf-write/scripts/okf_check.sh <bundle> [--strict] [--graph]` runs a vendored copy of the [okf-conformance](https://github.com/Sudhakaran88/okf-conformance) validator (MIT © WitsCode, `scripts/vendor/`), so nothing is downloaded and nothing leaves the machine. It requires `node`; the rest of ACDC does not. The bundle's file set comes from git when the bundle sits in a repository, so ignored and local-only files are never counted. `--graph` writes `<bundle>/okf-graph.html`, a self-contained interactive view.
-
-`okf-distill` reads transcripts, which are not sanitized. The skill strips hostnames, addresses, personal names, internal URLs and credentials before writing a node, and drops a node it cannot write without one — but a bundle you intend to publish deserves a read-through.
-
-## Install
-
-Install through [Woodstock](https://github.com/awithi-co/woodstock).
+Install through [Woodstock](https://github.com/awithi-co/woodstock), the AWITHI plugin marketplace.
 
 **Claude Code**, inside the CLI:
 
@@ -78,13 +30,48 @@ codex plugin marketplace add awithi-co/woodstock
 codex plugin add acdc@woodstock
 ```
 
-Open both CLIs normally and ask “Discuss this design with the open Codex session.” Select the counterpart once. If a unique session is already named in the request, no extra selection is needed. Initial plugin, hook and tool trust follows each CLI's policy.
+Open both CLIs as usual and ask either one: “Discuss this design with the open Codex session.” Select the counterpart once. If the request already names a unique session, no selection is needed. Initial plugin, hook and tool trust follows each CLI's policy.
 
-For updates, refresh the Woodstock marketplace and update/reinstall `acdc@woodstock`, then reopen the CLI. Keep only one ACDC installation enabled: disable a previous `acdc@acdc` development install before enabling `acdc@woodstock`.
+To update, refresh the Woodstock marketplace, update or reinstall `acdc@woodstock`, then reopen the CLI. Keep only one ACDC installation enabled: disable a development install (`acdc@acdc`) before enabling `acdc@woodstock`.
+
+## What ACDC does
+
+| Skill | What it does | Example invocation |
+|-------|--------------|--------------------|
+| `collaborate` | Discover another running CLI session, confirm the counterpart once, and exchange questions and reviews while preserving both conversations. | "Discuss this design with Codex" |
+| `resume-codex-session` (Claude side) / `resume-claude-session` (Codex side) | Cross-agent handoff: read the prior session and current repo state, then hand a structured summary to the new agent so it continues rather than echoes the last few messages. | "resume the codex session called api-refactor" |
+| `recall-session` | Self-recall: look up your own past session by name or UUID. Returns a timeline summary — what you decided, what changed, where you left off. | "show me yesterday's api-refactor session" |
+| `recall-context` | Topic search: find where you discussed something across your sessions, even pre-compaction in the current one. | "where did we decide on the ACDC name" |
+| `okf-write` / `okf-distill` | Write what a session decided into an [Open Knowledge Format](OKF.md) bundle that outlives the session. | "distill the api-refactor session into the knowledge base" |
+
+Six skills per agent, each plugin self-contained.
+
+## Supported platforms
+
+| Feature | Where it runs |
+|---------|---------------|
+| CLI collaboration | Linux and macOS. Verified with Claude Code 2.1.314 and Codex 0.166.0 on Linux, and with Claude Code 2.1.317 and Codex 0.166.0 on macOS. Not supported on Windows. |
+| Recall, handoff, OKF | Wherever the CLI and Python 3 run. |
+| Claude desktop app (local Code sessions), Codex app | Expected to work and used by the maintainers: local desktop sessions load the same `~/.claude` settings, skills and plugins as the CLI ([Claude Code docs](https://code.claude.com/docs/en/desktop)), and the Codex app shares threads with the CLI through the app-server. Not yet part of the verified matrix above; please report what you see as an [issue](https://github.com/awithi-co/acdc/issues). |
+| Remote Codex, Claude desktop SSH or cloud sessions | Not verified. |
+
+## Requirements
+
+| Feature | Needs | Network |
+|---------|-------|---------|
+| Recall, handoff | Python 3, standard library only | None. Session storage is read, never written. |
+| CLI collaboration | Python 3.11+ on PATH as `python3`, and `uv` | The first `uv run` downloads locked dependencies from PyPI. Messages travel over local Unix sockets only. |
+| OKF bundle checker | [Node.js](https://nodejs.org) on PATH | None. The validator is vendored. |
+
+## CLI collaboration
+
+Install the updated plugins, open `claude` and `codex` normally, and ask either one to collaborate. ACDC discovers available sessions and asks which one to connect; follow-ups keep that selection. No session UUID, Python launcher, port configuration, or Claude channel flag is needed for the automatic CLI path. Initial plugin/tool trust still applies.
+
+Verified with Claude Code 2.1.314 and Codex 0.166.0 on Linux; the same pair is verified on macOS with Claude Code 2.1.317. Claude receives through a bundled background hook; Codex uses its existing shared daemon and native queue. Discovery and waiting do not call a model. Message bodies are held only in a bounded live-session buffer, never an ACDC message database. The MCP runtime requires uv/Python 3.11+. See [delivery semantics, permissions, and supported modes](RELAY.md). For desktop apps, see [Supported platforms](#supported-platforms).
 
 ## How it works
 
-Each skill ships two Python helpers:
+The recall and handoff skills ship two Python helpers each:
 
 - a **finder** that scores local session candidates by name, cwd hint, and recency
 - a **bounded summarizer** that reconstructs the timeline from the transcript or rollout JSONL
@@ -95,7 +82,7 @@ For **recall by identifier**, the same finder/summarizer pair is used without th
 
 For **topic search**, a `grep_recall.py` helper scans JSONL files (current session + recent partition) and returns matched segments with surrounding event context.
 
-The session-reading helpers use the Python 3 standard library, require no network access, and remain read-only against session storage. The optional messaging runtime has separate SDK dependencies and sends messages to running chats.
+**Collaboration** runs a small MCP server in each CLI. Claude receives through a bundled background hook; Codex uses its shared daemon and native queue. See [RELAY.md](RELAY.md) for delivery semantics and the trust boundary.
 
 ## Session storage layout
 
@@ -127,12 +114,6 @@ history.jsonl                                          per-prompt log
 - `session_index.jsonl` is an accelerator for name lookup. It is not guaranteed to contain every rollout on disk, so the rollout tree is the source of truth.
 - Todos and plans are not separate files. They live inline in the rollout as `function_call` events (`update_plan`, `TodoWrite`).
 
-## Requirements
-
-Recall and handoff need Python 3. CLI collaboration additionally requires Linux or macOS, Python 3.11+ on PATH as `python3`, and `uv` for the locked MCP dependencies. See [supported modes and recovery](RELAY.md).
-
-The OKF bundle checker additionally needs [Node.js](https://nodejs.org) on PATH. Only `okf_check.sh` uses it; the recall and handoff skills do not.
-
 ## Privacy & limitations
 
 - ACDC reads local session files for recall and handoff. Selected context enters an agent conversation and follows that agent provider's privacy policy. Native transcript content is not sanitized or redacted.
@@ -141,22 +122,14 @@ The OKF bundle checker additionally needs [Node.js](https://nodejs.org) on PATH.
 - When multiple sessions match the same name, the skill shows scored candidates and asks.
 - If the original session's working directory was moved or deleted, repo-state verification falls back to filesystem checks.
 
-## Contributors
+## Contributing
 
-Each plugin is self-contained: `finder + summarizer` scripts are duplicated rather than symlinked, on the assumption that plugin install ships a directory tree.
-
-> When fixing a bug in `find_*_session.py` or `summarize_*.py`, mirror the fix to the corresponding `recall-session/scripts/` copy. Future work: extract shared helpers to a `_vendor/` location.
-
-### Releasing
-
-Woodstock installs from `main`, so every merge that changes `plugins/` is a release and needs a new version; otherwise installed copies may not update. Write changes under `## Unreleased` in `CHANGELOG.md`, then run:
-
-```sh
-python3 scripts/bump_version.py 0.8.0
-```
-
-It updates all six version declarations and dates the changelog entry. `tests/test_versions.py` fails if they drift apart. Bump the minor version for new features or breaking changes while on 0.x, and the patch version for fixes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development install, tests, the mirrored-script rule and releases. Report security issues as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
 MIT
+
+---
+
+ACDC is part of the [AWITHI](https://github.com/awithi-co) family — *AI with AI*. ACDC = **A**gent **C**ontext **D**elivery **C**hannel — AC ↔ DC, context flowing both ways.

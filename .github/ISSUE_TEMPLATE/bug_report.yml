@@ -1,0 +1,64 @@
+name: Bug report
+description: Something in ACDC does not work as described.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you asked the agent, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: feature
+    attributes:
+      label: Feature
+      options:
+        - collaborate
+        - resume / handoff
+        - recall-session
+        - recall-context
+        - okf-write / okf-distill
+        - install or update
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: macOS 15.2, Ubuntu 24.04, ...
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: ACDC, Claude Code and Codex versions. For collaboration, also `uv --version` and `python3 --version`.
+      placeholder: "ACDC 0.7.1, Claude Code 2.1.317, Codex 0.166.0, uv 0.9.x, Python 3.12"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where the agents ran
+      multiple: true
+      options:
+        - Claude Code CLI
+        - Codex CLI
+        - Codex CLI with --no-daemon (e.g. Orca)
+        - Claude desktop app
+        - Codex app
+        - Other
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install source
+      options:
+        - acdc@woodstock
+        - acdc@acdc (development install)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      description: Tool errors or hook messages. Remove anything private; do not attach session transcripts.
+      render: text
