@@ -2,7 +2,6 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-import fcntl
 from functools import lru_cache
 import json
 import os
@@ -10,8 +9,17 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
 
+from platform_compat import (
+    command_line,
+    default_runtime_dir,
+    parent_and_name,
+    process_alive as alive,
+    replace_file,
+    spawn_detached,
+    try_lock,
+    unlock,
+)
 from relay import Relay, ensure_root
 from version import RUNTIME_ID
 
@@ -28,8 +36,12 @@ def project_key(cwd):
                 "--path-format=absolute",
                 "--git-common-dir",
             ],
+            # The MCP server's stdin is the protocol pipe. On Windows a child
+            # inheriting it blocks while the server has a read pending on it.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=2,
         )
         if result.returncode == 0:
@@ -48,59 +60,40 @@ def current_cwd():
 
 
 def relay_root():
-    # macOS caps socket paths at 104 bytes, and its per-user TMPDIR alone is ~50.
-    # A fixed /tmp also keeps processes launched without TMPDIR in the same place.
-    base = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
-    return Path(
-        os.environ.get("ACDC_RELAY_DIR", str(Path(base) / f"acdc-relay-{os.getuid()}"))
-    )
+    return Path(os.environ.get("ACDC_RELAY_DIR", str(default_runtime_dir())))
 
 
-def _ps(pid, field):
-    """Read one process field where /proc is unavailable (macOS)."""
-    result = subprocess.run(
-        ["ps", "-o", f"{field}=", "-p", str(pid)],
-        capture_output=True,
-        text=True,
-        timeout=2,
-    )
-    return result.stdout.strip()
+# npm runs Claude Code as node with this package's entry script; on Windows the
+# image name stays "node" whatever process.title says.
+ENTRY_PACKAGES = {"claude": "/@anthropic-ai/claude-code/", "codex": "/@openai/codex/"}
+
+
+def is_agent_process(pid, name, agent):
+    """The CLI itself, rather than a shell, uv or interpreter between it and us."""
+    if name in (agent, "claude-code"):
+        return True
+    # Codex releases also ship platform-suffixed binaries (codex-x86_64-pc-windows-msvc).
+    if agent == "codex" and name.startswith("codex-"):
+        return True
+    if name in ("node", "bun"):
+        return ENTRY_PACKAGES[agent] in command_line(pid).replace("\\", "/")
+    return False
 
 
 def owner_pid(agent):
     """Find the actual CLI ancestor rather than an intermediate hook shell/uv."""
     pid = os.getppid()
     for _ in range(12):
-        try:
-            result = subprocess.run(
-                ["ps", "-o", "ppid=,comm=", "-p", str(pid)],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=True,
-            )
-            parent, command = result.stdout.strip().split(None, 1)
-            if Path(command).name in (agent, "claude-code"):
-                return pid
-            pid = int(parent)
-            if pid <= 1:
-                break
-        except (OSError, ValueError, subprocess.SubprocessError):
+        found = parent_and_name(pid)
+        if found is None:
+            break
+        parent, name = found
+        if is_agent_process(pid, name, agent):
+            return pid
+        pid = parent
+        if pid <= 1:
             break
     return None
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        stat = Path(f"/proc/{pid}/stat")
-        if stat.parent.parent.is_dir():
-            state = stat.read_text().rsplit(")", 1)[1].split()[0]
-        else:
-            state = _ps(pid, "stat")[:1]
-        return state not in ("", "Z", "X")
-    except (OSError, TypeError, IndexError, subprocess.SubprocessError):
-        return False
 
 
 def record_path(root, agent, session_id, owner):
@@ -123,36 +116,50 @@ def write_record(path, value):
     temporary = path.with_suffix(f".{os.getpid()}.tmp")
     temporary.write_text(json.dumps(value))
     temporary.chmod(0o600)
-    temporary.replace(path)
+    replace_file(temporary, path)
 
 
 @asynccontextmanager
 async def exclusive_lock(path):
     # Nonblocking acquisition keeps two tasks in one event loop from deadlocking.
     with path.open("a") as lock:
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                await asyncio.sleep(0.02)
+        while not try_lock(lock):
+            await asyncio.sleep(0.02)
         try:
             yield
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            unlock(lock)
 
 
 def _is_discovery_process(pid, owner):
     """A stale marker's PID may now be someone else's; never signal that process."""
-    cmdline = Path(f"/proc/{pid}/cmdline")
-    try:
-        if cmdline.parent.parent.is_dir():
-            args = cmdline.read_bytes().decode(errors="replace")
-        else:
-            args = _ps(pid, "command")
-    except (OSError, subprocess.SubprocessError):
-        return False
+    args = command_line(pid)
     return "session.py" in args and "discover" in args and f'"owner_pid": {owner}' in args
+
+
+def discovery_stop_path(root, owner):
+    return Path(root) / f"codex-{owner}.discovery.stop"
+
+
+async def stop_discovery(root, owner, pid):
+    """Ask the helper to stop so it retires its brokers, then force it if it does not.
+
+    Forcing is SIGTERM, which the helper handles on POSIX; on Windows it is
+    TerminateProcess, which skips cleanup. Brokers then exit within a second
+    because they watch their controller's PID.
+    """
+    request = discovery_stop_path(root, owner)
+    request.touch()
+    try:
+        for attempt in range(160):
+            if not alive(pid):
+                return True
+            if attempt == 60:  # Helpers older than the stop request ignore it.
+                os.kill(pid, signal.SIGTERM)
+            await asyncio.sleep(0.05)
+        return False
+    finally:
+        request.unlink(missing_ok=True)
 
 
 async def ensure_discovery(owner, script):
@@ -172,14 +179,9 @@ async def ensure_discovery(owner, script):
             for peer in await Relay(root).peers():
                 if peer.get("owner_pid") == owner and peer.get("connected_to"):
                     return
-            os.kill(pid, signal.SIGTERM)
-            for _ in range(100):
-                if not alive(pid):
-                    break
-                await asyncio.sleep(0.05)
-            else:
+            if not await stop_discovery(root, owner, pid):
                 return
-        child = subprocess.Popen(
+        child = spawn_detached(
             [
                 sys.executable,
                 str(script),
@@ -189,10 +191,9 @@ async def ensure_discovery(owner, script):
                 "--data",
                 json.dumps({"owner_pid": owner}),
             ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
             cwd=root,
         )
-        write_record(marker, {"pid": child.pid, "runtime_id": RUNTIME_ID})
+        # The helper also records its own PID once it holds the lock: a venv
+        # interpreter on Windows is a launcher whose PID differs from the helper's.
+        if (read_record(marker) or {}).get("pid") in (None, pid):
+            write_record(marker, {"pid": child.pid, "runtime_id": RUNTIME_ID})

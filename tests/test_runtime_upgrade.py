@@ -1,5 +1,6 @@
 """A plugin reload updates inactive runtimes without killing an active pair."""
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -12,9 +13,17 @@ import unittest
 import warnings
 from unittest.mock import patch
 
-from process_support import SOCKET_TMP, process_cwd
+from process_support import cleanup_temporary, SOCKET_TMP
 
 MCP = Path(__file__).parents[1] / "plugins/claude/mcp"
+# Stands in for the helper while keeping its arguments, so the command-line
+# identity check still applies; reports its working directory when asked.
+SLEEPER = (
+    "import os,time\n"
+    "p=os.environ.get('ACDC_TEST_CWD_FILE')\n"
+    "p and open(p,'w').write(os.getcwd())\n"
+    "time.sleep(120)\n"
+)
 
 
 class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
@@ -27,13 +36,13 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.session = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.session)
         self.tmp = tempfile.TemporaryDirectory(dir=SOCKET_TMP)
-        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(cleanup_temporary, self.tmp)
         self.root = Path(self.tmp.name)
         self.relay = self.root / "relay"
-        self.relay.mkdir(mode=0o700)
+        sys.modules["platform_compat"].make_private_dir(self.relay)
         script = self.root / "old/mcp/session.py"
         script.parent.mkdir(parents=True)
-        script.write_text("import time\ntime.sleep(120)\n")
+        script.write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
         self.old = subprocess.Popen(
             [
                 sys.executable,
@@ -55,11 +64,13 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
                 }
             )
         )
-        self.wrapper = self.root / "python-wrapper"
-        self.wrapper.write_text(
-            "#!/usr/bin/env python3\nimport time\ntime.sleep(120)\n"
+        lifecycle = sys.modules["lifecycle"]
+        spawn = lifecycle.spawn_detached
+        self.wrapper = patch.object(
+            lifecycle,
+            "spawn_detached",
+            lambda argv, cwd: spawn([argv[0], "-c", SLEEPER, *argv[1:]], cwd),
         )
-        self.wrapper.chmod(0o700)
         self.env = patch.dict(
             os.environ,
             {"ACDC_RELAY_DIR": str(self.relay), "CODEX_HOME": str(self.root / "codex")},
@@ -74,7 +85,7 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
             pass
         try:
             os.waitpid(pid, 0)
-        except ChildProcessError:
+        except OSError:  # Not a child, or a PID rather than a handle on Windows.
             pass
 
     def stop_process(self, process):
@@ -88,7 +99,7 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.marker.write_text(json.dumps(marker))
         with (
             patch.object(self.session, "owner_pid", return_value=os.getpid()),
-            patch.object(sys, "executable", str(self.wrapper)),
+            self.wrapper,
             warnings.catch_warnings(),
         ):
             warnings.simplefilter("ignore", ResourceWarning)
@@ -98,26 +109,30 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(current["pid"], os.getpid())
 
     async def test_helper_upgrade_does_not_depend_on_launcher_cwd(self):
+        reported = self.root / "helper-cwd"
         with (
             patch.object(self.session, "owner_pid", return_value=os.getpid()),
             patch.object(os, "getcwd", side_effect=FileNotFoundError),
-            patch.object(sys, "executable", str(self.wrapper)),
+            patch.dict(os.environ, {"ACDC_TEST_CWD_FILE": str(reported)}),
+            self.wrapper,
             warnings.catch_warnings(),
         ):
             warnings.simplefilter("ignore", ResourceWarning)
             await self.session.ensure_codex_discovery()
         current = json.loads(self.marker.read_text())
         self.addCleanup(self.stop, current["pid"])
-        self.assertEqual(
-            process_cwd(current["pid"]), self.relay.resolve()
-        )
+        for _ in range(250):
+            if reported.exists() and reported.read_text():
+                break
+            await asyncio.sleep(0.02)
+        self.assertEqual(Path(reported.read_text()).resolve(), self.relay.resolve())
 
     async def test_reload_replaces_old_helper_and_records_current_fingerprint(self):
         # Wrapper stands in for the external child process only. The upgrade,
         # PID validation/termination and on-disk registration are real.
         with (
             patch.object(self.session, "owner_pid", return_value=os.getpid()),
-            patch.object(sys, "executable", str(self.wrapper)),
+            self.wrapper,
             warnings.catch_warnings(),
         ):
             warnings.simplefilter("ignore", ResourceWarning)

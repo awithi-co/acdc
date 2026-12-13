@@ -8,12 +8,12 @@ import argparse
 import asyncio
 import json
 import os
-import signal
 
 from mcp import types
 from mcp.server import Server
 from mcp.server.models import InitializationOptions
 from mcp.server.stdio import stdio_server
+from platform_compat import on_termination
 from version import VERSION
 from relay import Relay
 from session import (
@@ -179,8 +179,7 @@ async def main():
             types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))
         ]
 
-    task = asyncio.current_task()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    on_termination(asyncio.current_task().cancel)
     async with stdio_server() as (read, write):
         await server.run(
             read,

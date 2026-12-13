@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -117,4 +118,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Transcripts hold any Unicode; Windows pipes default to the ANSI code page.
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

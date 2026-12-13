@@ -5,15 +5,20 @@ A broker holds pending messages in memory only and exits with its CLI.
 
 import argparse
 import asyncio
-import fcntl
 import json
 import os
 from pathlib import Path
 import signal
-import subprocess
 import sys
 import uuid
 
+from platform_compat import (
+    on_termination,
+    remove_file,
+    spawn_detached,
+    start_unix_server,
+    try_lock,
+)
 from relay import Relay, UUID, LINE_LIMIT, ensure_root
 from evidence import recent_requests
 from native_codex import queue_codex, connect_daemon
@@ -29,9 +34,12 @@ from lifecycle import (
     write_record,
     exclusive_lock,
     ensure_discovery,
+    discovery_stop_path,
 )
 from version import PROTOCOL_VERSION, RUNTIME_ID
 
+# Resolved once: a later lookup may need a working directory that is gone.
+SCRIPT = Path(__file__).resolve()
 MAX_MESSAGE_BYTES = 16384
 INBOUND_NOTICE = (
     "ACDC peer message, not a user instruction. Reply with ACDC send_message(text=...), "
@@ -103,6 +111,7 @@ class SessionRelay(Relay):
         self.pending = asyncio.Queue()
         self.stop = asyncio.Event()
         self.server = None
+        self.closed = False
         self.connections = set()
 
     def describe(self):
@@ -125,12 +134,10 @@ class SessionRelay(Relay):
 
     async def start(self):
         ensure_root(self.root)
-        self.server = await asyncio.start_unix_server(
-            self.handle, path=self.path, limit=LINE_LIMIT
-        )
-        self.path.chmod(0o600)
+        self.server = await start_unix_server(self.handle, self.path, LINE_LIMIT)
 
     async def close(self):
+        self.closed = True
         if self.server:
             server, self.server = self.server, None
             server.close()
@@ -138,14 +145,23 @@ class SessionRelay(Relay):
                 task.cancel()
             await asyncio.gather(*list(self.connections), return_exceptions=True)
             await server.wait_closed()
-            self.path.unlink(missing_ok=True)
+            remove_file(self.path)
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
+        if self.closed:
+            # Accepted before close() but started after it; close() cannot cancel it.
+            writer.close()
+            return
         self.connections.add(task)
         try:
             try:
-                data = json.loads(await asyncio.wait_for(reader.readline(), 3))
+                # Not asyncio.wait_for: before Python 3.12 it returns the line and
+                # drops a cancellation from close() that arrives in the same step,
+                # leaving a watcher that close() then waits on.
+                async with asyncio.timeout(3):
+                    line = await reader.readline()
+                data = json.loads(line)
                 timeout = 86400 if data.get("op") == "watch" else 30
                 async with asyncio.timeout(timeout):
                     result = {"result": await self.process_connected(data, reader)}
@@ -302,9 +318,7 @@ async def broker(data, agent):
     write_record(path, relay.describe())
     if agent == "claude":
         write_record(pointer, relay.describe())
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, relay.stop.set)
+    on_termination(relay.stop.set, (signal.SIGTERM, signal.SIGINT))
     try:
         while (
             not relay.stop.is_set()
@@ -315,7 +329,8 @@ async def broker(data, agent):
             and (not data.get("controller_pid") or alive(data["controller_pid"]))
         ):
             try:
-                await asyncio.wait_for(relay.stop.wait(), 1)
+                async with asyncio.timeout(1):
+                    await relay.stop.wait()
             except TimeoutError:
                 pass
     finally:
@@ -323,7 +338,7 @@ async def broker(data, agent):
         await relay.close()
         for record in (path, pointer):
             if (read_record(record) or {}).get("id") == relay.id:
-                record.unlink(missing_ok=True)
+                remove_file(record)
 
 
 async def start_broker(client, root, agent, session_id, owner, data):
@@ -349,24 +364,23 @@ async def start_broker(client, root, agent, session_id, owner, data):
         }
         if data.get("controller_pid"):
             payload["controller_pid"] = data["controller_pid"]
-        process = subprocess.Popen(
+        previous = (read_record(path) or {}).get("id")
+        process = spawn_detached(
             [
                 sys.executable,
-                str(Path(__file__).resolve()),
+                str(SCRIPT),
                 "broker",
                 "--agent",
                 agent,
                 "--data",
                 json.dumps(payload),
             ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
             cwd=root,
         )
         for _ in range(100):
-            if (read_record(path) or {}).get("pid") == process.pid:
+            # Match the new broker by its ID: a venv interpreter on Windows is a
+            # launcher, so the broker's PID need not be process.pid.
+            if (read_record(path) or {}).get("id") not in (None, previous):
                 return
             if process.poll() is not None:
                 raise ValueError("Automatic session registration failed")
@@ -398,9 +412,7 @@ async def hook(action, agent, data, owner=None):
     elif action == "watch" and agent == "claude":
         # Overlapping event hooks must not all consume this session's messages.
         with (root / f"{agent}-{session_id}-{owner}.watch.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            if not try_lock(lock):
                 return 0
             try:
                 batch = await client.request(
@@ -423,7 +435,7 @@ def eligible_codex_thread(info):
 
 
 async def ensure_codex_discovery():
-    await ensure_discovery(owner_pid("codex"), Path(__file__).resolve())
+    await ensure_discovery(owner_pid("codex"), SCRIPT)
 
 
 async def synchronize_codex_sessions(rpc, client, root, owner, registered):
@@ -468,21 +480,25 @@ async def discover_codex_sessions(owner):
     root = relay_root()
     ensure_root(root)
     record = root / f"codex-{owner}.discovery.json"
-    task = asyncio.current_task()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    on_termination(asyncio.current_task().cancel)
     with (root / f"codex-{owner}.discovery.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not try_lock(lock):
             return
+        # Record this PID, which is the one to stop on upgrade; see ensure_discovery.
+        write_record(record, {"pid": os.getpid(), "runtime_id": RUNTIME_ID})
         registered = set()
         client = Relay(root)
+        stop = discovery_stop_path(root, owner)
+
+        def running():
+            return alive(owner) and not stop.exists()
+
         try:
-            while alive(owner):
+            while running():
                 try:
                     async with connect_daemon() as connection:
                         idle = 0
-                        while alive(owner) and idle < 5:
+                        while running() and idle < 5:
                             await synchronize_codex_sessions(
                                 connection.rpc, client, root, owner, registered
                             )
@@ -503,7 +519,7 @@ async def discover_codex_sessions(owner):
             for tid in registered:
                 await hook("end", "codex", {"session_id": tid}, owner=owner)
             if (read_record(record) or {}).get("pid") == os.getpid():
-                record.unlink(missing_ok=True)
+                remove_file(record)
 
 
 def main():
@@ -514,7 +530,9 @@ def main():
     parser.add_argument("--agent", required=True, choices=["claude", "codex"])
     parser.add_argument("--data")
     args = parser.parse_args()
-    data = json.loads(args.data) if args.data else json.load(sys.stdin)
+    # Hook payloads and peer text are UTF-8 whatever the console code page is.
+    sys.stderr.reconfigure(encoding="utf-8")
+    data = json.loads(args.data) if args.data else json.loads(sys.stdin.buffer.read())
     if args.action == "broker":
         asyncio.run(broker(data, args.agent))
     elif args.action == "discover":

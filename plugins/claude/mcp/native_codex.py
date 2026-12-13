@@ -4,12 +4,14 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 
+from platform_compat import command, connect_unix_socket
 from version import VERSION
 
 
 async def queue_codex(thread_id, text):
     process = await asyncio.create_subprocess_exec(
-        "codex", "queue", "--thread", thread_id, "--message", text,
+        *command("codex"), "queue", "--thread", thread_id, "--message", text,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -54,18 +56,21 @@ class DaemonConnection:
 
 @asynccontextmanager
 async def connect_daemon():
-    from websockets.asyncio.client import unix_connect
+    from websockets.asyncio.client import connect
 
     process = await asyncio.create_subprocess_exec(
-        "codex",
+        *command("codex"),
         "app-server",
         "daemon",
         "version",
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), 5)
+        # asyncio.timeout, unlike wait_for before Python 3.12, never drops a cancellation.
+        async with asyncio.timeout(5):
+            output, _ = await process.communicate()
     finally:
         if process.returncode is None:
             process.kill()
@@ -75,8 +80,11 @@ async def connect_daemon():
         raise ValueError(
             "No running shared Codex daemon; automatic discovery is unavailable"
         )
-    async with unix_connect(
-        status["socketPath"], max_size=2 * 1024 * 1024, open_timeout=5
+    async with connect(
+        "ws://localhost/",
+        sock=connect_unix_socket(status["socketPath"]),
+        max_size=2 * 1024 * 1024,
+        open_timeout=5,
     ) as socket:
         connection = DaemonConnection(socket)
         await connection.rpc(

@@ -396,7 +396,7 @@ class CliIntegrationTests(unittest.TestCase):
                     ('assistant', 'output_text', 'KLM은 조건부 추정입니다'),
                 ]
             ]
-            transcript.write_text('\n'.join(json.dumps(row) for row in rows))
+            transcript.write_text('\n'.join(json.dumps(row) for row in rows), encoding='utf-8')
             proc = self._run('--query', 'KLM', '--agent', 'codex',
                              '--current-transcript', str(transcript), '--current', '--json')
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -409,8 +409,8 @@ class CliIntegrationTests(unittest.TestCase):
 
     def _run(self, *args):
         proc = subprocess.run(
-            ["python3", str(SCRIPT_PATH), *args],
-            capture_output=True, text=True,
+            [sys.executable, str(SCRIPT_PATH), *args],
+            capture_output=True, text=True, encoding="utf-8",
         )
         return proc
 

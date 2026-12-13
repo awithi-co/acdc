@@ -24,7 +24,7 @@ class VersionConsistencyTests(unittest.TestCase):
 
     def test_latest_changelog_release_matches_the_declared_version(self):
         (version,) = set(bump_version.declared_versions().values())
-        releases = RELEASE_HEADING.findall((ROOT / "CHANGELOG.md").read_text())
+        releases = RELEASE_HEADING.findall((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
         self.assertTrue(releases, "CHANGELOG.md has no dated release heading")
         self.assertEqual(releases[0], version)
 
@@ -44,11 +44,12 @@ class BumpVersionTests(unittest.TestCase):
 
     def write_changelog(self, top):
         (self.root / "CHANGELOG.md").write_text(
-            f"# Changelog\n\n{top}## {self.version} — 2026-01-01\n\n- Old.\n"
+            f"# Changelog\n\n{top}## {self.version} — 2026-01-01\n\n- Old.\n",
+            encoding="utf-8",
         )
 
     def snapshot(self):
-        return {p: p.read_text() for p in self.root.rglob("*") if p.is_file()}
+        return {p: p.read_text(encoding="utf-8") for p in self.root.rglob("*") if p.is_file()}
 
     def test_bump_updates_every_file_and_dates_the_unreleased_entry(self):
         old = bump_version.bump(self.next, self.root, today="2026-11-03")
@@ -56,7 +57,7 @@ class BumpVersionTests(unittest.TestCase):
         versions = bump_version.declared_versions(self.root)
         self.assertEqual(set(versions.values()), {self.next})
         self.assertEqual(len(versions), 6)
-        changelog = (self.root / "CHANGELOG.md").read_text()
+        changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn(f"## {self.next} — 2026-11-03\n\n### Added", changelog)
         self.assertNotIn("Unreleased", changelog)
 
@@ -82,7 +83,8 @@ class BumpVersionTests(unittest.TestCase):
 
     def test_disagreeing_files_are_rejected(self):
         path = self.root / bump_version.PYTHON_FILES[0]
-        path.write_text(path.read_text().replace(self.version, "9.9.9"))
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace(self.version, "9.9.9"), encoding="utf-8")
         before = self.snapshot()
         with self.assertRaisesRegex(ValueError, "disagree"):
             bump_version.bump("10.0.0", self.root)
