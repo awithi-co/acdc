@@ -78,6 +78,7 @@ class AgentProcessTests(unittest.TestCase):
             self.assertEqual(owner, node)
 
 
+@unittest.skipUnless(shutil.which("uv"), "uv provides the helper's websockets dependency")
 class DiscoveryStopTests(unittest.IsolatedAsyncioTestCase):
     async def test_upgrade_stops_the_helper_through_its_own_cleanup(self):
         session, lifecycle = load_session()
@@ -88,21 +89,24 @@ class DiscoveryStopTests(unittest.IsolatedAsyncioTestCase):
             owner = os.getpid()
             # No codex on PATH: the helper waits for a daemon, retrying every second.
             env = {**os.environ, "ACDC_RELAY_DIR": str(relay), "PATH": str(empty)}
+            # uv relays the helper's exit status, which shows whether it was forced.
             helper = subprocess.Popen(
-                [sys.executable, str(MCP / "session.py"), "discover", "--agent", "codex",
-                 "--data", json.dumps({"owner_pid": owner})],
+                [shutil.which("uv"), "run", "--no-project", "--quiet",
+                 "--with", "websockets==15.0.1", "python", str(MCP / "session.py"),
+                 "discover", "--agent", "codex", "--data", json.dumps({"owner_pid": owner})],
                 env=env,
                 stdin=subprocess.DEVNULL,
             )
             try:
                 marker = relay / f"codex-{owner}.discovery.json"
-                for _ in range(250):
-                    if (lifecycle.read_record(marker) or {}).get("pid") == helper.pid:
+                for _ in range(1500):  # The first run may download websockets.
+                    pid = (lifecycle.read_record(marker) or {}).get("pid")
+                    if pid:
                         break
                     await asyncio.sleep(0.02)
-                self.assertEqual(lifecycle.read_record(marker)["pid"], helper.pid)
+                self.assertTrue(lifecycle.alive(pid))
                 started = time.monotonic()
-                self.assertTrue(await lifecycle.stop_discovery(relay, owner, helper.pid))
+                self.assertTrue(await lifecycle.stop_discovery(relay, owner, pid))
                 # Before the forced fallback, and through the helper's finally block.
                 self.assertLess(time.monotonic() - started, 3)
                 self.assertEqual(helper.wait(timeout=5), 0)
