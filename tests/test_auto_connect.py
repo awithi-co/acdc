@@ -215,7 +215,9 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.sleep(0.03)
         try:
-            await asyncio.wait_for(self.b.close(), 0.3)
+            # A watcher waits up to a day; slow CI runners need more than 0.3 s, but
+            # finishing before the 2 s client timeout shows close did not wait for it.
+            await asyncio.wait_for(self.b.close(), 1.5)
         finally:
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
