@@ -111,6 +111,7 @@ class SessionRelay(Relay):
         self.pending = asyncio.Queue()
         self.stop = asyncio.Event()
         self.server = None
+        self.closed = False
         self.connections = set()
 
     def describe(self):
@@ -136,6 +137,7 @@ class SessionRelay(Relay):
         self.server = await start_unix_server(self.handle, self.path, LINE_LIMIT)
 
     async def close(self):
+        self.closed = True
         if self.server:
             server, self.server = self.server, None
             server.close()
@@ -147,10 +149,19 @@ class SessionRelay(Relay):
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
+        if self.closed:
+            # Accepted before close() but started after it; close() cannot cancel it.
+            writer.close()
+            return
         self.connections.add(task)
         try:
             try:
-                data = json.loads(await asyncio.wait_for(reader.readline(), 3))
+                # Not asyncio.wait_for: before Python 3.12 it returns the line and
+                # drops a cancellation from close() that arrives in the same step,
+                # leaving a watcher that close() then waits on.
+                async with asyncio.timeout(3):
+                    line = await reader.readline()
+                data = json.loads(line)
                 timeout = 86400 if data.get("op") == "watch" else 30
                 async with asyncio.timeout(timeout):
                     result = {"result": await self.process_connected(data, reader)}
@@ -318,7 +329,8 @@ async def broker(data, agent):
             and (not data.get("controller_pid") or alive(data["controller_pid"]))
         ):
             try:
-                await asyncio.wait_for(relay.stop.wait(), 1)
+                async with asyncio.timeout(1):
+                    await relay.stop.wait()
             except TimeoutError:
                 pass
     finally:

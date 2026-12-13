@@ -68,7 +68,9 @@ async def connect_daemon():
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), 5)
+        # asyncio.timeout, unlike wait_for before Python 3.12, never drops a cancellation.
+        async with asyncio.timeout(5):
+            output, _ = await process.communicate()
     finally:
         if process.returncode is None:
             process.kill()

@@ -67,6 +67,23 @@ class HookPackagingTests(unittest.TestCase):
                         self.assertIn("Python 3.11+", result.stderr)
 
 
+class _ClosingWriter:
+    def __init__(self):
+        self.closed = False
+
+    def write(self, data):
+        raise AssertionError("a closed relay must not answer")
+
+    async def drain(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+    async def wait_closed(self):
+        pass
+
+
 class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         sys.path.insert(0, str(SOURCE.parent))
@@ -221,6 +238,41 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         finally:
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
+
+    async def test_close_cancels_a_handler_whose_request_arrives_at_the_same_time(self):
+        # Python 3.11's asyncio.wait_for returned the line and dropped this cancel,
+        # so the handler went on to watch and close() waited for it.
+        class Writer:
+            def write(self, data):
+                pass
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+            async def wait_closed(self):
+                pass
+
+        reader = asyncio.StreamReader()
+        handler = asyncio.create_task(self.b.handle(reader, Writer()))
+        await asyncio.sleep(0)  # The handler now waits for its request line.
+        reader.feed_data(b'{"op":"watch"}\n')
+        try:
+            await asyncio.wait_for(self.b.close(), 1)
+        finally:
+            handler.cancel()
+            await asyncio.gather(handler, return_exceptions=True)
+
+    async def test_connection_that_starts_after_close_is_dropped(self):
+        await self.b.close()
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"op":"watch"}\n')
+        writer = _ClosingWriter()
+        await asyncio.wait_for(self.b.handle(reader, writer), 1)
+        self.assertTrue(writer.closed)
+        self.assertFalse(self.b.connections)
 
     async def test_codex_title_and_preview_follow_native_metadata(self):
         fallback = self.a.name
