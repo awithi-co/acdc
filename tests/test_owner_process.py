@@ -84,11 +84,20 @@ class DiscoveryStopTests(unittest.IsolatedAsyncioTestCase):
         session, lifecycle = load_session()
         with tempfile.TemporaryDirectory(dir=SOCKET_TMP) as temp:
             relay = Path(temp) / "relay"
-            empty = Path(temp) / "bin"
-            empty.mkdir()
+            bindir = Path(temp) / "bin"
+            bindir.mkdir()
+            # A codex that fails: the helper waits for a daemon, retrying every second.
+            # PATH keeps the rest, since macOS reads process state through ps.
+            (bindir / "codex.cmd").write_text("@exit /b 1\r\n")
+            fake = bindir / "codex"
+            fake.write_text("#!/bin/sh\nexit 1\n")
+            fake.chmod(0o755)
             owner = os.getpid()
-            # No codex on PATH: the helper waits for a daemon, retrying every second.
-            env = {**os.environ, "ACDC_RELAY_DIR": str(relay), "PATH": str(empty)}
+            env = {
+                **os.environ,
+                "ACDC_RELAY_DIR": str(relay),
+                "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+            }
             # uv relays the helper's exit status, which shows whether it was forced.
             helper = subprocess.Popen(
                 [shutil.which("uv"), "run", "--no-project", "--quiet",
