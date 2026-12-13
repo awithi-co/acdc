@@ -5,10 +5,23 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 WINDOWS = sys.platform == "win32"
 # macOS caps Unix socket paths at 104 bytes; its default TMPDIR is too long.
 SOCKET_TMP = "/tmp" if sys.platform == "darwin" else None
+
+
+def cleanup_temporary(temp):
+    """Remove a TemporaryDirectory once helpers using it as their working
+    directory have exited; Windows refuses to remove it before then."""
+    for _ in range(100):
+        try:
+            temp.cleanup()
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    temp.cleanup()
 
 
 def posix_shell(name):

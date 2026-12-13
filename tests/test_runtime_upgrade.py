@@ -13,7 +13,7 @@ import unittest
 import warnings
 from unittest.mock import patch
 
-from process_support import SOCKET_TMP
+from process_support import cleanup_temporary, SOCKET_TMP
 
 MCP = Path(__file__).parents[1] / "plugins/claude/mcp"
 # Stands in for the helper while keeping its arguments, so the command-line
@@ -36,7 +36,7 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.session = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.session)
         self.tmp = tempfile.TemporaryDirectory(dir=SOCKET_TMP)
-        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(cleanup_temporary, self.tmp)
         self.root = Path(self.tmp.name)
         self.relay = self.root / "relay"
         sys.modules["platform_compat"].make_private_dir(self.relay)

@@ -15,7 +15,7 @@ import subprocess
 import warnings
 from unittest.mock import patch
 
-from process_support import SOCKET_TMP, WINDOWS, posix_shell, process_state
+from process_support import cleanup_temporary, SOCKET_TMP, WINDOWS, posix_shell, process_state
 
 SOURCE = Path(__file__).parents[1] / "plugins/claude/mcp/session.py"
 
@@ -75,7 +75,7 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
         self.temp = tempfile.TemporaryDirectory(dir=SOCKET_TMP)
-        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(cleanup_temporary, self.temp)
         self.root = Path(self.temp.name) / "s"
         self.a = await self.session("codex", "/a", "11111111-1111-1111-1111-111111111111")
         self.b = await self.session("claude", "/b", "22222222-2222-2222-2222-222222222222")
@@ -289,6 +289,12 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
                         os.waitpid(record["pid"], 0)
                     except OSError:  # Not a child, or a PID rather than a handle on Windows.
                         pass
+                    # The broker's working directory is the relay root, which
+                    # Windows cannot remove until the broker has exited.
+                    for _ in range(250):
+                        if not self.module.alive(record["pid"]):
+                            break
+                        await asyncio.sleep(0.02)
 
     @unittest.skipIf(WINDOWS, "Windows cannot remove a running process's working directory")
     async def test_hook_survives_removed_plugin_cache_launch_directory(self):
