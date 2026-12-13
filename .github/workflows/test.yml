@@ -2,7 +2,11 @@ name: Tests
 on: [push, pull_request]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -14,6 +18,10 @@ jobs:
           cache: npm
           cache-dependency-path: tests/mcp/package-lock.json
       - uses: astral-sh/setup-uv@v6
-      - run: python3 -m unittest discover -s tests -q
-      - run: npm ci --ignore-scripts --prefix tests/mcp
-      - run: npm test --prefix tests/mcp
+      - run: python -m unittest discover -s tests -q
+      # The Node contract test stands in for the CLI through process.title,
+      # which only Linux reports as the process name.
+      - if: runner.os == 'Linux'
+        run: npm ci --ignore-scripts --prefix tests/mcp
+      - if: runner.os == 'Linux'
+        run: npm test --prefix tests/mcp
