@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.8.0 — 2026-12-13
+
+### Added
+
+- CLI collaboration on native Windows and WSL. Every operating-system difference sits in one module, `mcp/platform_compat.py`: file locks (`fcntl` or `msvcrt`), process liveness, parent and command line (`/proc`, `ps` or Win32), detached helpers, termination signals, the private runtime directory and Unix sockets. Windows keeps the same transport, AF_UNIX socket files, reached through Winsock because CPython does not expose that family there. The protocol is unchanged, so 0.7 sessions still connect.
+- Tests for the compatibility module and an MCP handshake test that starts each plugin's server as its CLI does. CI runs the unit suite on Linux, macOS and Windows.
+
+### Fixed
+
+- The relay MCP server no longer exits at startup on Windows with `ModuleNotFoundError: No module named 'fcntl'`.
+- Child processes no longer inherit the MCP server's stdin. On Windows a `git` child blocked on the protocol pipe and hung `list_peers`.
+- On Windows the Codex CLI installed by npm is run through its Node entry point rather than its `.cmd` shim, so peer text never passes through `cmd.exe` parsing.
+- Hooks use `python` when `python3` is missing or is only the Windows Store alias.
+- Hook payloads, peer messages and skill script output are UTF-8 regardless of the console code page.
+- Brokers and discovery helpers register by their own ID and PID, so a launcher process in between (a Windows venv interpreter) no longer breaks registration or upgrades.
+- `recall-context` escapes the working directory as Claude Code does (every non-alphanumeric character becomes `-`) and recognizes Windows paths.
+- Repository files are checked out with LF line endings, so `okf_check.sh` runs under Git Bash and every platform hashes the same runtime bytes.
+
 ## 0.7.1 — 2026-11-09
 
 ### Removed
