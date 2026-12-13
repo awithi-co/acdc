@@ -63,6 +63,23 @@ def relay_root():
     return Path(os.environ.get("ACDC_RELAY_DIR", str(default_runtime_dir())))
 
 
+# npm runs Claude Code as node with this package's entry script; on Windows the
+# image name stays "node" whatever process.title says.
+ENTRY_PACKAGES = {"claude": "/@anthropic-ai/claude-code/", "codex": "/@openai/codex/"}
+
+
+def is_agent_process(pid, name, agent):
+    """The CLI itself, rather than a shell, uv or interpreter between it and us."""
+    if name in (agent, "claude-code"):
+        return True
+    # Codex releases also ship platform-suffixed binaries (codex-x86_64-pc-windows-msvc).
+    if agent == "codex" and name.startswith("codex-"):
+        return True
+    if name in ("node", "bun"):
+        return ENTRY_PACKAGES[agent] in command_line(pid).replace("\\", "/")
+    return False
+
+
 def owner_pid(agent):
     """Find the actual CLI ancestor rather than an intermediate hook shell/uv."""
     pid = os.getppid()
@@ -71,7 +88,7 @@ def owner_pid(agent):
         if found is None:
             break
         parent, name = found
-        if name in (agent, "claude-code"):
+        if is_agent_process(pid, name, agent):
             return pid
         pid = parent
         if pid <= 1:
@@ -120,6 +137,31 @@ def _is_discovery_process(pid, owner):
     return "session.py" in args and "discover" in args and f'"owner_pid": {owner}' in args
 
 
+def discovery_stop_path(root, owner):
+    return Path(root) / f"codex-{owner}.discovery.stop"
+
+
+async def stop_discovery(root, owner, pid):
+    """Ask the helper to stop so it retires its brokers, then force it if it does not.
+
+    Forcing is SIGTERM, which the helper handles on POSIX; on Windows it is
+    TerminateProcess, which skips cleanup. Brokers then exit within a second
+    because they watch their controller's PID.
+    """
+    request = discovery_stop_path(root, owner)
+    request.touch()
+    try:
+        for attempt in range(160):
+            if not alive(pid):
+                return True
+            if attempt == 60:  # Helpers older than the stop request ignore it.
+                os.kill(pid, signal.SIGTERM)
+            await asyncio.sleep(0.05)
+        return False
+    finally:
+        request.unlink(missing_ok=True)
+
+
 async def ensure_discovery(owner, script):
     """Run one discovery helper per Codex CLI, replacing it after a plugin update."""
     if owner is None:
@@ -137,12 +179,7 @@ async def ensure_discovery(owner, script):
             for peer in await Relay(root).peers():
                 if peer.get("owner_pid") == owner and peer.get("connected_to"):
                     return
-            os.kill(pid, signal.SIGTERM)
-            for _ in range(100):
-                if not alive(pid):
-                    break
-                await asyncio.sleep(0.05)
-            else:
+            if not await stop_discovery(root, owner, pid):
                 return
         child = spawn_detached(
             [

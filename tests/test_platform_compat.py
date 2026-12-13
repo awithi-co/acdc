@@ -32,7 +32,7 @@ class RuntimeDirectoryTests(unittest.TestCase):
     def test_private_directory_is_recognized_and_links_are_not(self):
         with tempfile.TemporaryDirectory() as temp:
             private = Path(temp) / "private"
-            private.mkdir(mode=0o700)
+            compat.make_private_dir(private)
             self.assertTrue(compat.is_private_dir(private))
             link = Path(temp) / "link"
             try:
@@ -48,7 +48,26 @@ class RuntimeDirectoryTests(unittest.TestCase):
                 )
             self.assertFalse(compat.is_private_dir(link))
 
-    @unittest.skipIf(WINDOWS, "Windows privacy comes from profile ACLs, not mode bits")
+    @unittest.skipUnless(WINDOWS, "Windows ACLs")
+    def test_directory_shared_with_other_users_is_not_private(self):
+        with tempfile.TemporaryDirectory() as temp:
+            shared = Path(temp) / "shared"
+            shared.mkdir()
+            # BUILTIN\Users may modify it and everything created inside.
+            subprocess.run(
+                ["icacls", str(shared), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
+                check=True,
+                capture_output=True,
+            )
+            self.assertFalse(compat.is_private_dir(shared))
+            compat.make_private_dir(shared)  # An existing directory is left alone.
+            self.assertFalse(compat.is_private_dir(shared))
+            # A new directory drops what it would inherit from a shared parent.
+            private = shared / "relay"
+            compat.make_private_dir(private)
+            self.assertTrue(compat.is_private_dir(private))
+
+    @unittest.skipIf(WINDOWS, "Windows privacy comes from ACLs, not mode bits")
     def test_group_readable_directory_is_not_private(self):
         with tempfile.TemporaryDirectory() as temp:
             shared = Path(temp) / "shared"
@@ -119,6 +138,19 @@ class LockTests(unittest.TestCase):
 
 
 class ProcessTests(unittest.TestCase):
+    @unittest.skipUnless(WINDOWS, "Win32 OpenProcess")
+    def test_process_this_user_cannot_open_is_not_alive(self):
+        # As kill(pid, 0) raising PermissionError on POSIX: such a PID was reused.
+        def denied(*_):
+            ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
+            return None
+
+        import ctypes
+        from unittest.mock import patch
+
+        with patch.object(compat._kernel32, "OpenProcess", denied):
+            self.assertFalse(compat.process_alive(os.getpid()))
+
     def test_liveness(self):
         self.assertTrue(compat.process_alive(os.getpid()))
         for pid in (None, 0, -1, True, "1", 2**31 - 2):
@@ -277,6 +309,44 @@ class UnixSocketTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(server.wait_closed(), 2)
         self.assertLess(time.monotonic() - started, 1)
         writer.close()
+
+    async def test_socket_path_with_non_ascii_directory(self):
+        # Winsock reads sun_path as UTF-8; the ANSI code page cannot spell all of these.
+        directory = Path(self.temp.name) / "테스트 😀"
+        directory.mkdir()
+        self.path = directory / "peer.sock"
+        server = await compat.start_unix_server(self.echo, self.path, 65536)
+        try:
+            self.assertEqual([p.name for p in directory.iterdir()], ["peer.sock"])
+            self.assertEqual(await self.request("한글"), "echo 한글\n")
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    @unittest.skipUnless(WINDOWS, "the accept thread is the Windows server")
+    async def test_failed_accept_does_not_stop_the_server(self):
+        from unittest.mock import patch
+
+        real = compat._accept_handle
+        failures = []
+
+        def flaky(listener):
+            if not failures:
+                failures.append(10054)  # WSAECONNRESET: the client left before accept.
+                return None, 10054
+            return real(listener)
+
+        with patch.object(compat, "_accept_handle", flaky):
+            server = await compat.start_unix_server(self.echo, self.path, 65536)
+            try:
+                # After the simulated failure the server keeps accepting and serving.
+                _, first = await compat.open_unix_connection(self.path, limit=65536)
+                self.assertEqual(await asyncio.wait_for(self.request("next"), 5), "echo next\n")
+                first.close()
+            finally:
+                server.close()
+                await server.wait_closed()
+        self.assertEqual(failures, [10054])
 
     async def test_blocking_socket_for_other_libraries(self):
         server = await compat.start_unix_server(self.echo, self.path, 65536)

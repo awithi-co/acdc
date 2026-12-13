@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from platform_compat import is_private_dir, open_unix_connection
+from platform_compat import is_private_dir, make_private_dir, open_unix_connection
 
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PEER_ID = re.compile(r"(claude|codex)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -15,7 +15,7 @@ LINE_LIMIT = 65536
 def ensure_root(root):
     """Create the private runtime directory; another user must not own it."""
     root = Path(root)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_private_dir(root)
     if not is_private_dir(root):
         raise ValueError("Relay directory must be private and owned by this user")
 

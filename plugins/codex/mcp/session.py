@@ -34,6 +34,7 @@ from lifecycle import (
     write_record,
     exclusive_lock,
     ensure_discovery,
+    discovery_stop_path,
 )
 from version import PROTOCOL_VERSION, RUNTIME_ID
 
@@ -475,12 +476,17 @@ async def discover_codex_sessions(owner):
         write_record(record, {"pid": os.getpid(), "runtime_id": RUNTIME_ID})
         registered = set()
         client = Relay(root)
+        stop = discovery_stop_path(root, owner)
+
+        def running():
+            return alive(owner) and not stop.exists()
+
         try:
-            while alive(owner):
+            while running():
                 try:
                     async with connect_daemon() as connection:
                         idle = 0
-                        while alive(owner) and idle < 5:
+                        while running() and idle < 5:
                             await synchronize_codex_sessions(
                                 connection.rpc, client, root, owner, registered
                             )

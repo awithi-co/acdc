@@ -39,7 +39,7 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.relay = self.root / "relay"
-        self.relay.mkdir(mode=0o700)
+        sys.modules["platform_compat"].make_private_dir(self.relay)
         script = self.root / "old/mcp/session.py"
         script.parent.mkdir(parents=True)
         script.write_text("import time\ntime.sleep(120)\n", encoding="utf-8")

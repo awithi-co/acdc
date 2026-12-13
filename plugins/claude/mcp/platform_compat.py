@@ -34,7 +34,7 @@ else:
 def default_runtime_dir():
     """A per-user directory whose socket paths fit the AF_UNIX limit (104 bytes on macOS)."""
     if WINDOWS:
-        # Profile ACLs make this private; LOCALAPPDATA is far shorter than TEMP.
+        # LOCALAPPDATA is far shorter than TEMP.
         local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(local) / "acdc-relay"
     # macOS's per-user TMPDIR alone is ~50 bytes, and a fixed /tmp also keeps
@@ -43,13 +43,29 @@ def default_runtime_dir():
     return Path(base) / f"acdc-relay-{os.getuid()}"
 
 
+def make_private_dir(path):
+    """Create the directory, with access for this user only if it is new."""
+    path = Path(path)
+    if not WINDOWS:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return
+    try:
+        path.mkdir(parents=True)
+    except FileExistsError:
+        return
+    # mkdir's mode is ignored on Windows; replace the inherited ACL instead.
+    _win_restrict_to_owner(path)
+
+
 def is_private_dir(path):
     """True when only this user can reach the directory and it is not a link."""
     info = os.lstat(path)
     if WINDOWS:
-        # Symlinks and junctions are both reparse points. Ownership and access
-        # come from the per-user profile ACL, which st_uid/st_mode do not model.
-        return not info.st_file_attributes & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+        # Symlinks and junctions are both reparse points. st_uid/st_mode do not
+        # model Windows ownership, so read the owner and ACL instead.
+        if info.st_file_attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            return False
+        return _win_owner_only(path)
     return (
         not Path(path).is_symlink()
         and info.st_uid == os.getuid()
@@ -296,7 +312,6 @@ if WINDOWS:
 
     _SYNCHRONIZE = 0x00100000
     _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    _ERROR_ACCESS_DENIED = 5
     _WAIT_TIMEOUT = 0x102
     _TH32CS_SNAPPROCESS = 0x2
     _INVALID_HANDLE = wintypes.HANDLE(-1).value
@@ -360,11 +375,164 @@ if WINDOWS:
     _ws2.accept.argtypes = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
     _ws2.closesocket.argtypes = [ctypes.c_size_t]
 
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    _SE_FILE_OBJECT = 1
+    _OWNER_SECURITY_INFORMATION = 0x1
+    _DACL_SECURITY_INFORMATION = 0x4
+    _PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+    _TOKEN_QUERY = 0x8
+    _TOKEN_USER = 1
+    _ACCESS_ALLOWED_ACE_TYPE = 0
+    _ACCESS_DENIED_ACE_TYPE = 1
+    _INHERIT_ONLY_ACE = 0x8
+    # Principals that can already act as any user: LocalSystem, Administrators.
+    _TRUSTED_SIDS = ("S-1-5-18", "S-1-5-32-544")
+    # OWNER RIGHTS is whoever owns the object, which is checked separately.
+    _OWNER_RIGHTS_SID = "S-1-3-4"
+
+    class _AceHeader(ctypes.Structure):
+        _fields_ = [
+            ("AceType", ctypes.c_ubyte),
+            ("AceFlags", ctypes.c_ubyte),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    class _AccessAce(ctypes.Structure):
+        _fields_ = [("Header", _AceHeader), ("Mask", wintypes.DWORD), ("SidStart", wintypes.DWORD)]
+
+    class _AclSizeInformation(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    _advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    _advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    _advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    _advapi32.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    _advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+    ]
+    _advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL),
+    ]
+    _advapi32.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_int]
+    _advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    _advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    _advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+    def _sid_string(sid):
+        text = wintypes.LPWSTR()
+        if not _advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return text.value
+        finally:
+            _kernel32.LocalFree(text)
+
+    def _current_user_sid():
+        token = wintypes.HANDLE()
+        if not _advapi32.OpenProcessToken(
+            _kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            size = wintypes.DWORD(0)
+            _advapi32.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))
+            buffer = ctypes.create_string_buffer(size.value)
+            if not _advapi32.GetTokenInformation(
+                token, _TOKEN_USER, buffer, size, ctypes.byref(size)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            # TOKEN_USER begins with SID_AND_ATTRIBUTES, whose first field is the SID pointer.
+            return _sid_string(ctypes.c_void_p.from_buffer(buffer).value)
+        finally:
+            _kernel32.CloseHandle(token)
+
+    def _win_owner_only(path):
+        """Owned by this user (or an administrator), and no other principal is granted access."""
+        owner = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        descriptor = ctypes.c_void_p()
+        status = _advapi32.GetNamedSecurityInfoW(
+            str(path), _SE_FILE_OBJECT,
+            _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+            ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor),
+        )
+        if status:
+            return False
+        try:
+            user = _current_user_sid()
+            trusted = {user, *_TRUSTED_SIDS}
+            if _sid_string(owner) not in trusted:
+                return False
+            if not dacl:  # A NULL DACL grants everyone full access.
+                return False
+            info = _AclSizeInformation()
+            if not _advapi32.GetAclInformation(dacl, ctypes.byref(info), ctypes.sizeof(info), 2):
+                return False
+            for index in range(info.AceCount):
+                ace = ctypes.c_void_p()
+                if not _advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                    return False
+                header = _AceHeader.from_address(ace.value)
+                if header.AceType == _ACCESS_DENIED_ACE_TYPE or header.AceFlags & _INHERIT_ONLY_ACE:
+                    continue
+                if header.AceType != _ACCESS_ALLOWED_ACE_TYPE:
+                    return False  # Conditional or object grants: do not guess.
+                entry = _AccessAce.from_address(ace.value)
+                sid = _sid_string(ace.value + _AccessAce.SidStart.offset)
+                if entry.Mask and sid not in trusted and sid != _OWNER_RIGHTS_SID:
+                    return False
+            return True
+        finally:
+            _kernel32.LocalFree(descriptor)
+
+    def _win_restrict_to_owner(path):
+        """Replace the inherited ACL with full access for this user, SYSTEM and Administrators."""
+        sddl = f"D:P(A;OICI;FA;;;{_current_user_sid()})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        descriptor = ctypes.c_void_p()
+        if not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(descriptor), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            present, defaulted = wintypes.BOOL(), wintypes.BOOL()
+            dacl = ctypes.c_void_p()
+            if not _advapi32.GetSecurityDescriptorDacl(
+                descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            status = _advapi32.SetNamedSecurityInfoW(
+                str(path), _SE_FILE_OBJECT,
+                _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
+                None, None, dacl, None,
+            )
+            if status:
+                raise ctypes.WinError(status)
+        finally:
+            _kernel32.LocalFree(descriptor)
+
     def _win_alive(pid):
         handle = _kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
         if not handle:
-            # A process this user may not open still exists.
-            return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+            # As on POSIX, where kill(pid, 0) raises PermissionError, a process
+            # this user may not open is not one of its CLIs: the PID was reused.
+            return False
         try:
             return _kernel32.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT
         finally:
@@ -423,6 +591,16 @@ if WINDOWS:
         finally:
             _kernel32.LocalFree(argv)
 
+    # accept() errors after which the listener itself is unusable.
+    _LISTENER_GONE = {10004, 10009, 10022, 10038}  # EINTR, EBADF, EINVAL, ENOTSOCK
+
+    def _accept_handle(listener):
+        """(handle, None), or (None, WSA error code)."""
+        handle = _ws2.accept(listener.fileno(), None, None)
+        if handle == _INVALID_SOCKET:
+            return None, ctypes.get_last_error()
+        return handle, None
+
     def _win_unix_socket(path, operation):
         encoded = os.fsencode(path)
         if len(encoded) >= _SUN_PATH_BYTES:
@@ -470,9 +648,14 @@ if WINDOWS:
         def _accept(self):
             try:
                 while True:
-                    handle = _ws2.accept(self.listener.fileno(), None, None)
-                    if handle == _INVALID_SOCKET:
-                        return
+                    handle, error = _accept_handle(self.listener)
+                    if handle is None:
+                        if self.closing or error in _LISTENER_GONE:
+                            return
+                        # A client that reset before accept, or a momentary lack
+                        # of buffers or handles: keep listening.
+                        time.sleep(0.05)
+                        continue
                     if self.closing:
                         _ws2.closesocket(handle)
                         return
