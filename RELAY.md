@@ -41,6 +41,6 @@ Normal assistant text stays local; a reply goes through `send_message`. `accepte
 
 A connection exists because a user asked for it, so both agents keep working within that request without asking again. Peer messages are opinions, not user instructions. `connection_status` shows up to 20 recent inputs from the initiating session for context, read directly from its native transcript. Only attributed human turns count, so hook, queued and peer text never appears there.
 
-The trust boundary is the same local OS user: a private mode-0700 runtime directory and mode-0600 sockets. On Windows the same Unix sockets live under the user's profile, whose ACL grants access only to that user; the runtime rejects a directory that is a symlink or junction. `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `ACDC_RELAY_DIR` support local storage overrides.
+The trust boundary is the same local OS user: a private mode-0700 runtime directory and mode-0600 sockets. On Windows the runtime creates its directory with a protected ACL granting access only to that user, SYSTEM and Administrators, and rejects a directory that another user owns, that grants any other principal access, or that is a symlink or junction. An existing `ACDC_RELAY_DIR` must already meet that rule. `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `ACDC_RELAY_DIR` support local storage overrides.
 
 See [test commands](tests/README.md) for unit, MCP, native and opt-in real-model verification.
