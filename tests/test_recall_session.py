@@ -81,7 +81,7 @@ class RecallSessionOrchestrationTests(unittest.TestCase):
         proc = subprocess.run(
             [sys.executable, str(CLAUDE_SUMMARIZER), str(ACDC_PATH),
              "--tail", "0", "--max-events", "5"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertGreater(len(proc.stdout), 0)

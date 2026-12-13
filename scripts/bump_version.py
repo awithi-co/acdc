@@ -28,6 +28,8 @@ PYTHON_FILES = (
 JSON_VERSION = re.compile(r'("version":\s*")(\d+\.\d+\.\d+)(")')
 PYTHON_VERSION = re.compile(r'^(VERSION = ")(\d+\.\d+\.\d+)(")$', re.MULTILINE)
 UNRELEASED = re.compile(r"^## Unreleased[ \t]*$", re.MULTILINE)
+# UTF-8 and LF on every platform, whatever the locale.
+TEXT = {"encoding": "utf-8", "newline": "\n"}
 
 
 def declared_versions(root=ROOT):
@@ -36,7 +38,7 @@ def declared_versions(root=ROOT):
     for name, pattern in [(f, JSON_VERSION) for f in JSON_FILES] + [
         (f, PYTHON_VERSION) for f in PYTHON_FILES
     ]:
-        matches = pattern.findall((root / name).read_text())
+        matches = pattern.findall((root / name).read_text(encoding="utf-8"))
         if len(matches) != 1:
             raise ValueError(f"{name}: expected one version, found {len(matches)}")
         found[name] = matches[0][1]
@@ -57,18 +59,21 @@ def bump(version, root=ROOT, today=None):
     if parse(version) <= parse(old):
         raise ValueError(f"{version} must be greater than the current {old}")
     changelog = root / "CHANGELOG.md"
-    text = changelog.read_text()
+    text = changelog.read_text(encoding="utf-8")
     if len(UNRELEASED.findall(text)) != 1:
         raise ValueError("CHANGELOG.md needs exactly one '## Unreleased' section")
 
     # Validate everything before writing anything.
     today = today or datetime.date.today().isoformat()
-    changelog.write_text(UNRELEASED.sub(f"## {version} — {today}", text, count=1))
+    changelog.write_text(
+        UNRELEASED.sub(f"## {version} — {today}", text, count=1), **TEXT
+    )
     for name, pattern in [(f, JSON_VERSION) for f in JSON_FILES] + [
         (f, PYTHON_VERSION) for f in PYTHON_FILES
     ]:
         path = root / name
-        path.write_text(pattern.sub(rf"\g<1>{version}\g<3>", path.read_text(), count=1))
+        content = path.read_text(encoding="utf-8")
+        path.write_text(pattern.sub(rf"\g<1>{version}\g<3>", content, count=1), **TEXT)
     return old
 
 

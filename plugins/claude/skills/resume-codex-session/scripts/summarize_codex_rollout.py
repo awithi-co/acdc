@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -358,4 +359,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Transcripts hold any Unicode; Windows pipes default to the ANSI code page.
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())
