@@ -2,9 +2,10 @@
 
 import asyncio
 import json
-import os
 from pathlib import Path
 import re
+
+from platform_compat import is_private_dir, open_unix_connection
 
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PEER_ID = re.compile(r"(claude|codex)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -15,8 +16,7 @@ def ensure_root(root):
     """Create the private runtime directory; another user must not own it."""
     root = Path(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = root.lstat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077 or root.is_symlink():
+    if not is_private_dir(root):
         raise ValueError("Relay directory must be private and owned by this user")
 
 
@@ -32,7 +32,7 @@ class Relay:
         writer = None
         try:
             async with asyncio.timeout(timeout):
-                reader, writer = await asyncio.open_unix_connection(
+                reader, writer = await open_unix_connection(
                     self.root / f"{peer_id}.sock", limit=LINE_LIMIT
                 )
                 writer.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")

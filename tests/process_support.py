@@ -1,11 +1,28 @@
-"""Process inspection that works with or without /proc (Linux and macOS)."""
+"""Process inspection that works with or without /proc (Linux and macOS), and test
+helpers for the platforms the runtime supports."""
 
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
+WINDOWS = sys.platform == "win32"
 # macOS caps Unix socket paths at 104 bytes; its default TMPDIR is too long.
 SOCKET_TMP = "/tmp" if sys.platform == "darwin" else None
+
+
+def posix_shell(name):
+    """argv prefix for a POSIX shell script: directly on POSIX, Git Bash's on Windows.
+
+    Windows also ships a WSL bash.exe in System32, which runs a different machine.
+    """
+    if not WINDOWS:
+        return []
+    git = shutil.which("git")
+    for parent in Path(git).resolve().parents if git else ():
+        if (parent / "git-bash.exe").is_file():
+            return [str(parent / "bin" / f"{name}.exe")]
+    return None
 
 
 def process_state(pid):

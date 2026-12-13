@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ import subprocess
 import warnings
 from unittest.mock import patch
 
-from process_support import SOCKET_TMP, process_state
+from process_support import SOCKET_TMP, WINDOWS, posix_shell, process_state
 
 SOURCE = Path(__file__).parents[1] / "plugins/claude/mcp/session.py"
 
@@ -27,7 +28,7 @@ class HookPackagingTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         for platform, version, uv in [
-            ("win32", (3, 12), "/bin/uv"),
+            ("aix", (3, 12), "/bin/uv"),
             ("linux", (3, 10), "/bin/uv"),
             ("linux", (3, 12), None),
         ]:
@@ -44,14 +45,17 @@ class HookPackagingTests(unittest.TestCase):
                 self.assertIn("ACDC:", output.getvalue())
 
     def test_missing_python_reports_prerequisite_without_hook_exit_127(self):
+        shell = posix_shell("sh")
+        if shell is None:
+            self.skipTest("Git Bash is required on Windows")
         for agent in ("claude",):
             path = SOURCE.parents[2] / agent / "hooks/hooks.json"
-            hooks = json.loads(path.read_text())["hooks"]
+            hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
             for event, groups in hooks.items():
                 for group in groups:
                     for hook in group["hooks"]:
                         result = subprocess.run(
-                            ["/bin/sh", "-c", hook["command"]],
+                            [*(shell or ["/bin/sh"]), "-c", hook["command"]],
                             env={"PATH": "/nonexistent"},
                             capture_output=True,
                             text=True,
@@ -142,8 +146,14 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         for text in ("", "x" * 17000):
             with self.assertRaises(ValueError):
                 await self.a.send(self.b.id, text)
-        self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(self.b.path.stat().st_mode & 0o777, 0o600)
+        if WINDOWS:
+            # The per-user profile ACL protects the directory; mode bits are not modeled.
+            import platform_compat
+
+            self.assertTrue(platform_compat.is_private_dir(self.root))
+        else:
+            self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(self.b.path.stat().st_mode & 0o777, 0o600)
 
     async def test_recipient_can_read_the_initiating_users_recent_inputs(self):
         native = Path(self.temp.name) / "claude/projects/project" / f"22222222-2222-2222-2222-222222222222.jsonl"
@@ -185,8 +195,10 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received, texts)
 
     async def test_dead_watcher_leaves_the_message_for_its_replacement(self):
+        from platform_compat import open_unix_connection
+
         await self.a.connect(self.b.id)
-        _, writer = await asyncio.open_unix_connection(self.b.path)
+        _, writer = await open_unix_connection(self.b.path, limit=65536)
         writer.write(b'{"op":"watch"}\n')
         await writer.drain()
         await asyncio.sleep(0.05)
@@ -275,9 +287,10 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
                 if record:
                     try:
                         os.waitpid(record["pid"], 0)
-                    except ChildProcessError:
+                    except OSError:  # Not a child, or a PID rather than a handle on Windows.
                         pass
 
+    @unittest.skipIf(WINDOWS, "Windows cannot remove a running process's working directory")
     async def test_hook_survives_removed_plugin_cache_launch_directory(self):
         code = """
 import asyncio,os
@@ -340,7 +353,10 @@ asyncio.run(run())
     async def test_exited_unreaped_process_is_not_alive(self):
         child = subprocess.Popen([sys.executable, "-c", "pass"])
         try:
-            for _ in range(200):
+            if WINDOWS:
+                # Popen keeps its handle, so the exited process object remains.
+                child.wait()
+            for _ in range(0 if WINDOWS else 200):
                 if process_state(child.pid) == "Z":
                     break
                 await asyncio.sleep(0.01)
@@ -389,19 +405,36 @@ asyncio.run(run())
         bindir = Path(self.temp.name) / "bin"
         bindir.mkdir()
         capture = Path(self.temp.name) / "args.json"
-        executable = bindir / "codex"
-        executable.write_text(
-            "#!/usr/bin/env python3\nimport json,sys\n"
-            f'open({str(capture)!r},"w").write(json.dumps(sys.argv[1:]))\n'
-        )
-        executable.chmod(0o700)
+        if WINDOWS:
+            # npm's .cmd shim layout; the runtime must run its Node entry point,
+            # never the batch file, so message text bypasses cmd.exe parsing.
+            if not shutil.which("node"):
+                self.skipTest("node is required for the npm shim layout")
+            script = bindir / "node_modules/@openai/codex/bin/codex.js"
+            script.parent.mkdir(parents=True)
+            script.write_text(
+                "require('fs').writeFileSync("
+                f"{json.dumps(str(capture))}, JSON.stringify(process.argv.slice(2)))\n"
+            )
+            (bindir / "codex.cmd").write_text(
+                '@ECHO off\r\n"node"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
+            )
+            text = 'review "&echo injected&" %PATH%\nnext line'
+        else:
+            executable = bindir / "codex"
+            executable.write_text(
+                "#!/usr/bin/env python3\nimport json,sys\n"
+                f'open({str(capture)!r},"w").write(json.dumps(sys.argv[1:]))\n'
+            )
+            executable.chmod(0o700)
+            text = "review"
         with patch.dict(
             os.environ, {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
         ):
-            await self.module.queue_codex("11111111-1111-1111-1111-111111111111", "review")
+            await self.module.queue_codex("11111111-1111-1111-1111-111111111111", text)
         self.assertEqual(
-            json.loads(capture.read_text()),
-            ["queue", "--thread", "11111111-1111-1111-1111-111111111111", "--message", "review"],
+            json.loads(capture.read_text(encoding="utf-8")),
+            ["queue", "--thread", "11111111-1111-1111-1111-111111111111", "--message", text],
         )
 
 
