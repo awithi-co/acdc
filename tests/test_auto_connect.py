@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 import subprocess
 import warnings
@@ -340,7 +341,11 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
             if len(delays) == 7:
                 stop.touch()
 
+        # The loop imports websockets lazily; CI runs without it installed.
+        exceptions = types.ModuleType("websockets.exceptions")
+        exceptions.WebSocketException = type("WebSocketException", (Exception,), {})
         with (
+            patch.dict(sys.modules, {"websockets": types.ModuleType("websockets"), "websockets.exceptions": exceptions}),
             patch.dict(os.environ, {"ACDC_RELAY_DIR": str(self.root)}),
             patch.object(self.module, "connect_daemon", no_daemon),
             patch.object(self.module.asyncio, "sleep", sleep),
