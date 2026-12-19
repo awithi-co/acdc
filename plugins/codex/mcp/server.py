@@ -83,11 +83,11 @@ async def main():
         ),
         types.Tool(
             name="send_message",
-            description="Send a message to the connected session; omit to. Acceptance is not proof of reading.",
+            description="Post to this session's room. Every member reads it; to names who should answer (member IDs, or ['all']) and may be omitted with one other member. Acceptance is not proof of reading.",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string"},
+                    "to": {"type": "array", "items": {"type": "string"}},
                     "text": {"type": "string", "minLength": 1},
                 },
                 "required": ["text"],
@@ -96,7 +96,7 @@ async def main():
         ),
         types.Tool(
             name="connect_peer",
-            description="Connect the session the user chose or named, using its live ID from list_peers. Follow-ups keep this connection.",
+            description="Invite the session the user chose or named into this session's room, creating the room if needed, using its live ID from list_peers. Call once per session to add more.",
             inputSchema={
                 "type": "object",
                 "properties": {"to": {"type": "string"}},
@@ -106,7 +106,7 @@ async def main():
         ),
         types.Tool(
             name="disconnect_peer",
-            description="End this collaboration on both sides and discard pending messages.",
+            description="Leave the room. A room left with one member closes.",
             inputSchema={
                 "type": "object",
                 "properties": {},
@@ -115,10 +115,19 @@ async def main():
         ),
         types.Tool(
             name="connection_status",
-            description="Show the current connection and, for context, the initiating user's recent inputs read directly from their session.",
+            description="Show the room's members, who started it, how many agent posts may still wake members, and, for context, the starting user's recent inputs read directly from their session.",
             inputSchema={
                 "type": "object",
                 "properties": {},
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="read_room",
+            description="Read the room's messages after seq since (default: from the start), oldest first, one page at a time; next_since continues.",
+            inputSchema={
+                "type": "object",
+                "properties": {"since": {"type": "integer", "minimum": 0}},
                 "additionalProperties": False,
             },
         ),
@@ -164,22 +173,18 @@ async def main():
         elif name == "connection_status":
             result = {
                 "self": public_view(broker) if broker else None,
-                "peer": None,
-                "connected": False,
+                "room": None,
                 "user_request_evidence": {"requests": []},
             }
-            if broker and broker.get("connected_to"):
+            if broker and broker.get("room"):
                 try:
-                    peer = await relay.request(
-                        broker["connected_to"], {"op": "describe"}, timeout=1
-                    )
-                    result["peer"] = public_view(peer)
-                    result["connected"] = peer.get("connected_to") == broker["id"]
-                    result["user_request_evidence"] = await relay.request(
-                        broker["id"], {"op": "user_request_evidence"}
-                    )
+                    result.update(await relay.request(broker["id"], {"op": "status"}))
                 except (ConnectionError, ValueError):
                     pass
+        elif name == "read_room":
+            result = await relay.request(
+                require(broker), {"op": "read", "since": arguments.get("since", 0)}
+            )
         else:
             raise ValueError("Unknown tool")
         return [

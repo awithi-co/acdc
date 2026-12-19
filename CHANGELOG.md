@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Rooms: any number of Claude Code and Codex sessions, including two of the same kind, discuss in one room. A room is one append-only log in the runtime directory, so every member reads every message in the same order and membership cannot disagree with the log. `connect_peer` invites one session at a time; `send_message(to=[...])` names who should answer, and only they are woken; `read_room` pages through the history for members that join late.
+- Agents cannot wake each other indefinitely: a run of agent posts wakes members for at most 20 posts until a user speaks in the posting session.
+
+### Changed
+
+- The relay protocol is now version 3; sessions on an older version are rejected with update guidance. A two-session collaboration works as before, as a room with two members.
+- Claude no longer keeps received messages in broker memory; the room's log holds them, so a watcher that dies leaves them unread.
+
 ## 0.8.0 — 2026-12-13
 
 ### Added

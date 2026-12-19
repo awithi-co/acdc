@@ -68,6 +68,12 @@ class HookPackagingTests(unittest.TestCase):
                         self.assertIn("Python 3.11+", result.stderr)
 
 
+def posts(delivery):
+    """The post texts in a rendered delivery, in order."""
+    body = json.loads(delivery.split("\n", 1)[1])
+    return [m for m in body["messages"] if "text" in m]
+
+
 class _ClosingWriter:
     def __init__(self):
         self.closed = False
@@ -107,57 +113,64 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
     async def test_unselected_session_cannot_receive_work(self):
         with self.assertRaisesRegex(ValueError, "connect"):
             await self.a.send(self.b.id, "review")
-        self.assertEqual(self.b.pending.qsize(), 0)
+        self.assertFalse(self.b.woken.is_set())
 
     async def test_selection_binds_both_sides_and_followups_keep_target(self):
         result = await self.a.connect(self.b.id)
         self.assertEqual(result["peer"]["id"], self.b.id)
-        self.assertEqual(self.b.connected, self.a.id)
-        self.assertEqual((await self.a.send(None, "review"))["status"], "accepted")
-        [message] = await self.b.take()
+        self.assertIsNotNone(self.b.room)
+        self.assertEqual(self.b.room, self.a.room)
+        result = await self.a.send(None, "review")
+        self.assertEqual(result["woken"], {self.b.id: "accepted"})
+        [message] = posts(await self.b.take())
         self.assertEqual(message["text"], "review")
-        self.assertEqual(message["sender"]["id"], self.a.id)
+        self.assertEqual(message["from_id"], self.a.id)
 
     async def test_patch_builds_with_the_same_protocol_can_connect(self):
         self.b.runtime_id = "other-build"
         await self.a.connect(self.b.id)
-        self.assertEqual(self.a.connected, self.b.id)
+        self.assertEqual(self.a.room, self.b.room)
 
     async def test_different_protocol_cannot_connect(self):
         self.b.protocol_version = -1
         with self.assertRaisesRegex(ValueError, "update"):
             await self.a.connect(self.b.id)
-        self.assertIsNone(self.a.connected)
-        self.assertIsNone(self.b.connected)
+        self.assertIsNone(self.a.room)
+        self.assertIsNone(self.b.room)
 
     async def test_connection_is_not_stolen_or_self_targeted(self):
         c = await self.session("codex", "/c", "33333333-3333-3333-3333-333333333333")
         await self.a.connect(self.b.id)
-        with self.assertRaisesRegex(ValueError, "connected"):
+        d = await self.session("claude", "/d", "44444444-4444-4444-4444-444444444444")
+        await c.connect(d.id)
+        with self.assertRaisesRegex(ValueError, "another room"):
             await c.connect(self.b.id)
-        self.assertEqual(self.b.connected, self.a.id)
+        self.assertEqual(self.b.room, self.a.room)
         with self.assertRaises(ValueError):
             await self.a.connect(self.a.id)
 
     async def test_simultaneous_reciprocal_selection_stays_connected(self):
         await asyncio.gather(self.a.connect(self.b.id), self.b.connect(self.a.id))
         await self.a.send(self.b.id, "still connected")
-        self.assertEqual((await self.b.take())[0]["text"], "still connected")
+        self.assertEqual(self.a.room, self.b.room)
+        self.assertEqual(posts(await self.b.take())[0]["text"], "still connected")
 
-    async def test_disconnect_discards_pending_and_blocks_later_messages(self):
+    async def test_disconnect_closes_a_two_member_room_and_blocks_later_messages(self):
         await self.a.connect(self.b.id)
+        room = self.a.room
         await self.a.send(self.b.id, "pending")
         await self.a.disconnect()
-        self.assertIsNone(self.b.connected)
-        self.assertEqual(self.b.pending.qsize(), 0)
+        self.assertIsNone(self.b.room)
+        self.assertFalse(self.b.woken.is_set())
+        self.assertFalse(self.module.room_path(self.root, room).exists())
         with self.assertRaisesRegex(ValueError, "connect"):
             await self.a.send(self.b.id, "late")
 
-    async def test_closed_peer_reports_failure_instead_of_reaching_a_replacement(self):
+    async def test_closed_peer_is_reported_unreachable_instead_of_reaching_a_replacement(self):
         await self.a.connect(self.b.id)
         await self.b.close()
-        with self.assertRaises(ConnectionError):
-            await self.a.send(self.b.id, "late")
+        result = await self.a.send(self.b.id, "late")
+        self.assertEqual(result["woken"], {self.b.id: "unreachable"})
 
     async def test_message_limits_and_private_runtime_files(self):
         await self.a.connect(self.b.id)
@@ -206,11 +219,14 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         texts = ["가" * 4000, "😀" * 4000, "last"]
         for text in texts:
             await self.a.send(self.b.id, text)
-        received = []
+        received, deliveries = [], 0
         while len(received) < 3:
-            batch = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
-            received.extend(row["text"] for row in batch)
+            delivery = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
+            self.assertLessEqual(len(delivery.encode()), self.module.DELIVERY_BYTES)
+            received.extend(row["text"] for row in posts(delivery))
+            deliveries += 1
         self.assertEqual(received, texts)
+        self.assertGreater(deliveries, 1)
 
     async def test_dead_watcher_leaves_the_message_for_its_replacement(self):
         from platform_compat import open_unix_connection
@@ -224,8 +240,8 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         await writer.wait_closed()
         await asyncio.sleep(0.05)
         await self.a.send(self.b.id, "kept")
-        batch = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
-        self.assertEqual(batch[0]["text"], "kept")
+        delivery = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
+        self.assertEqual(posts(delivery)[0]["text"], "kept")
 
     async def test_close_cancels_an_idle_watcher(self):
         waiting = asyncio.create_task(
@@ -284,7 +300,7 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         row = self.a.describe()
         self.assertEqual((row["name"], row["native_name"]), ("다음 검토", "다음 검토"))
         self.assertEqual(len(row["preview"]), 240)
-        self.assertEqual(row["connected_to"], self.b.id)
+        self.assertEqual(row["room"], self.b.room)
         await self.a.process({"op": "thread_metadata", "thread": {"name": None}})
         self.assertEqual(self.a.name, fallback)
 
@@ -371,7 +387,7 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
                 failing, self.module.Relay(self.root), self.root, os.getpid(), registered
             )
         self.assertEqual(registered, {"11111111-1111-1111-1111-111111111111"})
-        self.assertEqual(self.a.connected, self.b.id)
+        self.assertEqual(self.a.room, self.b.room)
         self.assertFalse(self.a.stop.is_set())
 
     async def test_claude_watch_registers_a_broker_without_session_start(self):

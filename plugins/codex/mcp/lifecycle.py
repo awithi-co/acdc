@@ -175,9 +175,9 @@ async def ensure_discovery(owner, script):
         if alive(pid) and _is_discovery_process(pid, owner):
             if status.get("runtime_id") == RUNTIME_ID:
                 return
-            # Brokers exit with their helper, so wait until no session is paired.
+            # Brokers exit with their helper, so wait until no session is in a room.
             for peer in await Relay(root).peers():
-                if peer.get("owner_pid") == owner and peer.get("connected_to"):
+                if peer.get("owner_pid") == owner and peer.get("room"):
                     return
             if not await stop_discovery(root, owner, pid):
                 return

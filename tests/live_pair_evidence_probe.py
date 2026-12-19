@@ -269,7 +269,7 @@ async def run():
                 current = await client.request(target["id"], {"op": "describe"})
                 if (
                     len(ids) >= 2
-                    and not current.get("connected_to")
+                    and not current.get("room")
                 ):
                     native = "\n".join(
                         p.read_text() for p in ah.glob("projects/**/*.jsonl")
