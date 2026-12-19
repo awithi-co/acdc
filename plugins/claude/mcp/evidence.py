@@ -121,6 +121,25 @@ def _newest_first(agent, stream, size, session_id):
         )
 
 
+def codex_thread_meta(session_id):
+    """The session_meta a Codex thread wrote for itself, or None if it cannot be read."""
+    try:
+        with _source_path("codex", session_id).open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            for row in forward(stream, size):
+                payload = row.get("payload")
+                # A forked transcript starts with its parent's meta; skip to this thread's.
+                if (
+                    row.get("type") == "session_meta"
+                    and isinstance(payload, dict)
+                    and payload.get("id", payload.get("session_id")) == session_id
+                ):
+                    return payload
+    except (TranscriptError, OSError):
+        pass
+    return None
+
+
 def recent_requests(agent, session_id):
     """Return recent human inputs, oldest first, within a fixed size budget."""
     try:

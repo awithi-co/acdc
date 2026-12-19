@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 import subprocess
 import warnings
@@ -286,6 +287,71 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["connected_to"], self.b.id)
         await self.a.process({"op": "thread_metadata", "thread": {"name": None}})
         self.assertEqual(self.a.name, fallback)
+
+    async def test_an_undiscovered_codex_thread_registers_itself_unless_a_subagent(self):
+        tid = "55555555-5555-5555-5555-555555555555"
+        calls = []
+
+        async def hook(action, agent, data, owner=None):
+            calls.append((action, agent, data))
+
+        for source, expected in [("vscode", 1), ({"subagent": {"depth": 1}}, 0)]:
+            calls.clear()
+            meta = {"id": tid, "cwd": self.temp.name, "source": source}
+            with (
+                patch.object(self.module, "codex_thread_meta", return_value=meta),
+                patch.object(self.module, "hook", hook),
+            ):
+                await self.module.register_codex_thread(tid)
+            self.assertEqual(len(calls), expected, source)
+        with (
+            patch.object(self.module, "codex_thread_meta", return_value=None),
+            patch.object(self.module, "hook", hook),
+        ):
+            calls.clear()
+            await self.module.register_codex_thread(tid)
+            self.assertEqual(calls, [])
+        meta = {"id": tid, "cwd": self.temp.name}
+        with (
+            patch.object(self.module, "codex_thread_meta", return_value=meta),
+            patch.object(self.module, "hook", hook),
+        ):
+            await self.module.register_codex_thread(tid)
+        self.assertEqual(
+            calls[-1],
+            (
+                "start",
+                "codex",
+                {"session_id": tid, "cwd": self.temp.name, "controller_pid": os.getpid()},
+            ),
+        )
+
+    async def test_discovery_backs_off_while_no_shared_daemon_runs(self):
+        owner = os.getpid()
+        delays = []
+        stop = self.module.discovery_stop_path(self.root, owner)
+
+        @contextlib.asynccontextmanager
+        async def no_daemon():
+            raise ValueError("No running shared Codex daemon")
+            yield
+
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays) == 7:
+                stop.touch()
+
+        # The loop imports websockets lazily; CI runs without it installed.
+        exceptions = types.ModuleType("websockets.exceptions")
+        exceptions.WebSocketException = type("WebSocketException", (Exception,), {})
+        with (
+            patch.dict(sys.modules, {"websockets": types.ModuleType("websockets"), "websockets.exceptions": exceptions}),
+            patch.dict(os.environ, {"ACDC_RELAY_DIR": str(self.root)}),
+            patch.object(self.module, "connect_daemon", no_daemon),
+            patch.object(self.module.asyncio, "sleep", sleep),
+        ):
+            await self.module.discover_codex_sessions(owner)
+        self.assertEqual(delays, [1, 2, 4, 8, 16, 30, 30])
 
     async def test_failed_thread_poll_keeps_the_session_and_its_pair(self):
         await self.a.connect(self.b.id)
