@@ -169,5 +169,22 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result, {"requests": [], "reason": reason})
 
 
+    def test_codex_thread_meta_is_this_threads_own_after_a_forked_parent(self):
+        self.transcript(
+            "codex",
+            [
+                {"type": "session_meta", "payload": {"id": B, "cwd": "/parent"}},
+                {"type": "event_msg", "payload": {"type": "task_started"}},
+                {"type": "session_meta", "payload": {"id": A, "cwd": "/own"}},
+            ],
+        )
+        self.assertEqual(self.module.codex_thread_meta(A)["cwd"], "/own")
+
+    def test_codex_thread_meta_is_none_without_a_readable_transcript(self):
+        self.assertIsNone(self.module.codex_thread_meta(A))
+        self.transcript("codex", [{"type": "session_meta", "payload": {"id": B}}])
+        self.assertIsNone(self.module.codex_thread_meta(A))
+
+
 if __name__ == "__main__":
     unittest.main()
