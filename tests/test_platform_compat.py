@@ -29,6 +29,14 @@ class RuntimeDirectoryTests(unittest.TestCase):
         path = compat.default_runtime_dir() / f"claude-{uuid.uuid4()}.sock"
         self.assertLess(len(os.fsencode(path)), 104, path)
 
+    @unittest.skipUnless(sys.platform == "win32", "AppData is virtualized only on Windows")
+    def test_windows_runtime_directory_is_outside_virtualized_app_data(self):
+        # Packaged apps (Claude, Codex Desktop) see private copies of AppData.
+        runtime = compat.default_runtime_dir().resolve()
+        for variable in ("LOCALAPPDATA", "APPDATA"):
+            base = Path(os.environ[variable]).resolve()
+            self.assertFalse(runtime.is_relative_to(base), (runtime, base))
+
     def test_private_directory_is_recognized_and_links_are_not(self):
         with tempfile.TemporaryDirectory() as temp:
             private = Path(temp) / "private"

@@ -34,9 +34,10 @@ else:
 def default_runtime_dir():
     """A per-user directory whose socket paths fit the AF_UNIX limit (104 bytes on macOS)."""
     if WINDOWS:
-        # LOCALAPPDATA is far shorter than TEMP.
-        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(local) / "acdc-relay"
+        # Not under AppData: packaged apps such as Claude and Codex Desktop each get a
+        # private copy of it, so their sessions would never meet. The profile is shared
+        # and far shorter than TEMP.
+        return Path.home() / ".acdc-relay"
     # macOS's per-user TMPDIR alone is ~50 bytes, and a fixed /tmp also keeps
     # processes launched without TMPDIR in the same place.
     base = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
