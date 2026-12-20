@@ -167,4 +167,4 @@ class RuntimeUpgradeTests(unittest.IsolatedAsyncioTestCase):
             await self.session.ensure_codex_discovery()
         self.assertEqual(json.loads(self.marker.read_text())["pid"], self.old.pid)
         self.assertTrue(self.session.alive(self.old.pid))
-        self.assertEqual(a.connected, b.id)
+        self.assertEqual(a.room, b.room)

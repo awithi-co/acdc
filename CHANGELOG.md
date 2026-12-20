@@ -5,14 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.8.0 — 2026-12-13
+## 0.8.0 — 2026-12-21
+
+### Upgrading
+
+- Start new Claude Code sessions after updating. A session that was open during the update runs the new hooks but keeps the MCP server it started with, so its ACDC tools stay on the old version; on Windows that version does not start at all.
 
 ### Added
 
-- CLI collaboration on native Windows and WSL. Every operating-system difference sits in one module, `mcp/platform_compat.py`: file locks (`fcntl` or `msvcrt`), process liveness, parent and command line (`/proc`, `ps` or Win32), detached helpers, termination signals, the private runtime directory and Unix sockets. Windows keeps the same transport, AF_UNIX socket files, reached through Winsock because CPython does not expose that family there. The protocol is unchanged, so 0.7 sessions still connect.
+- Rooms: any number of Claude Code and Codex sessions, including two of the same kind, discuss in one room. A room is one append-only log in the runtime directory, so every member reads every message in the same order and membership cannot disagree with the log. `connect_peer` invites one session at a time; `send_message(to=[...])` names who should answer, and only they are woken; `read_room` pages through the history for members that join late.
+- Agents cannot wake each other indefinitely: a run of agent posts wakes members for at most 20 posts until a user speaks in the posting session.
+- CLI collaboration on native Windows and WSL. Every operating-system difference sits in one module, `mcp/platform_compat.py`: file locks (`fcntl` or `msvcrt`), process liveness, parent and command line (`/proc`, `ps` or Win32), detached helpers, termination signals, the private runtime directory and Unix sockets. Windows keeps the same transport, AF_UNIX socket files, reached through Winsock because CPython does not expose that family there.
 - On Windows the runtime directory is created with an owner-only ACL, and an existing one is accepted only if its owner and ACL admit no other user. Mode bits do not describe Windows access, and the profile's inherited ACL may grant other accounts (for example sandbox users) access.
 - The owning CLI is also recognized when it runs as `node` with the Claude Code or Codex npm entry script, or as a platform-suffixed Codex binary.
 - Tests for the compatibility module and an MCP handshake test that starts each plugin's server as its CLI does. CI runs the unit suite on Linux, macOS and Windows.
+
+### Changed
+
+- The relay protocol is now version 3; sessions on an older version are rejected with update guidance. A two-session collaboration works as before, as a room with two members.
+- Claude no longer keeps received messages in broker memory; the room's log holds them, so a watcher that dies leaves them unread.
 
 ### Fixed
 

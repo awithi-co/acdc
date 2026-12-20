@@ -15,7 +15,7 @@ ACDC reads your local Claude Code and Codex sessions to put the context back whe
 | `resume-codex-session` (Claude side) / `resume-claude-session` (Codex side) | Cross-agent handoff: read the prior session and current repo state, then hand a structured summary to the new agent so it continues rather than echoes the last few messages. | "resume the codex session called api-refactor" |
 | `recall-session` | Self-recall: look up your own past session by name or UUID. Returns a timeline summary — what you decided, what changed, where you left off. | "show me yesterday's api-refactor session" |
 | `recall-context` | Topic search: find where you discussed something across your sessions, even pre-compaction in the current one. | "where did we decide on the ACDC name" |
-| `collaborate` | Discover another running CLI session, confirm the counterpart once, and exchange questions and reviews while preserving both conversations. | "Discuss this design with Codex" |
+| `collaborate` | Discover running CLI sessions, confirm them once, and discuss in one room with any number of Claude Code and Codex sessions while preserving each conversation. | "Discuss this design with Codex and the other Claude" |
 
 Six skills per agent, each plugin self-contained.
 
