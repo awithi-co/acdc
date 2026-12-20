@@ -67,8 +67,9 @@ test('automatic MCP identity binds selected session and follow-ups need no UUID 
   assert.deepEqual((await call('connection_status')).user_request_evidence.requests,[input]);
   const sent=await call('send_message',{text:'Review the design.'});
   assert.equal(sent.status,'posted');assert.deepEqual(sent.woken,{[other.id]:'accepted'});
-  const received=JSON.parse((await firstWatch).split('\n').slice(1).join('\n')).messages;
-  assert.equal(received[0].from_id,local.id);assert.equal(received[0].text,'Review the design.');
+  // The room's join events arrive too; the post is the one with text.
+  const received=JSON.parse((await firstWatch).split('\n').slice(1).join('\n')).messages.filter(m=>'text' in m);
+  assert.deepEqual(received.map(m=>[m.from_id,m.text]),[[local.id,'Review the design.']]);
   await request(root,other.id,{op:'send',to:null,text:'I found a missing boundary.'});
   const argv=JSON.parse(readFileSync(capture,'utf8'));
   assert.equal(argv[argv.indexOf('--thread')+1],ids[0]);
