@@ -284,7 +284,9 @@ def select_transcripts(
         result = [scope.current_path] + result
 
     if cwd_hint and agent == "claude":
-        escaped = cwd_hint.replace("/", "-")
+        # Claude names a project directory by its cwd with every
+        # non-alphanumeric character as "-": /a/b_c -> -a-b-c, C:\a -> C--a.
+        escaped = re.sub(r"[^A-Za-z0-9]", "-", cwd_hint)
         result.sort(key=lambda p: 0 if escaped in p.parts[-2] else 1)
 
     return result
@@ -295,16 +297,16 @@ import sys
 
 
 def _agent_from_path(path: Path) -> str:
-    s = str(path)
+    parts = Path(path).parts[:-1]
     # Real homes
-    if "/.claude/" in s:
+    if ".claude" in parts:
         return "claude"
-    if "/.codex/" in s:
+    if ".codex" in parts:
         return "codex"
     # Test fixtures (so days/since scope tests don't misclassify)
-    if "/codex_home/" in s:
+    if "codex_home" in parts:
         return "codex"
-    if "/claude_home/" in s:
+    if "claude_home" in parts:
         return "claude"
     return "claude"
 
@@ -436,4 +438,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Transcripts hold any Unicode; Windows pipes default to the ANSI code page.
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

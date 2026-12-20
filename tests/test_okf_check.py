@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from process_support import posix_shell
+
 REPO_ROOT = Path(__file__).parent.parent
 FIXTURE = REPO_ROOT / "tests/fixtures/okf_bundle"
 SCRIPTS = [
@@ -20,7 +22,20 @@ SCRIPTS = [
 ]
 
 
+SHELL = posix_shell("bash")
+
+
+def run(script, *args):
+    return subprocess.run(
+        [*SHELL, str(script), *args],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+    )
+
+
 @unittest.skipUnless(shutil.which("node"), "node is required by the vendored validator")
+@unittest.skipIf(SHELL is None, "Git Bash is required on Windows")
 class OkfCheckTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -29,11 +44,7 @@ class OkfCheckTests(unittest.TestCase):
         shutil.copytree(FIXTURE, self.bundle)
 
     def run_check(self, *args, script=SCRIPTS[0]):
-        return subprocess.run(
-            [str(script), str(self.bundle), *args],
-            text=True,
-            capture_output=True,
-        )
+        return run(script, str(self.bundle), *args)
 
     def test_default_run_passes_and_counts_the_bundle(self):
         result = self.run_check()
@@ -71,11 +82,7 @@ class OkfCheckTests(unittest.TestCase):
         self.assertIn("okf-graph.html", result.stdout)
 
     def test_missing_bundle_is_a_usage_error(self):
-        result = subprocess.run(
-            [str(SCRIPTS[0]), str(self.bundle / "nope")],
-            text=True,
-            capture_output=True,
-        )
+        result = run(SCRIPTS[0], str(self.bundle / "nope"))
         self.assertEqual(result.returncode, 2)
 
     def test_both_plugin_copies_behave_identically(self):

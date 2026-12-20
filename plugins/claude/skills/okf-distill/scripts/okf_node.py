@@ -320,8 +320,9 @@ def write_node(spec: dict[str, Any]) -> Path:
 
 def main() -> int:
     try:
-        spec = json.load(sys.stdin)
-    except json.JSONDecodeError as exc:
+        # Bytes, so the spec is UTF-8 whatever the console code page is.
+        spec = json.loads(sys.stdin.buffer.read())
+    except ValueError as exc:
         print(f"okf_node: stdin is not valid JSON: {exc}", file=sys.stderr)
         return 1
     if not isinstance(spec, dict):
@@ -337,4 +338,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Transcripts hold any Unicode; Windows pipes default to the ANSI code page.
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

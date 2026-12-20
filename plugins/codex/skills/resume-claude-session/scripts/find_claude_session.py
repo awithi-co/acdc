@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -401,4 +402,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Transcripts hold any Unicode; Windows pipes default to the ANSI code page.
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

@@ -2,9 +2,9 @@
 
 ## Supported scope
 
-The automatic path is validated on Linux with Claude Code 2.1.314 and Codex 0.166.0. It is also validated on macOS with Claude Code 2.1.150 and 2.1.317 and Codex 0.166.0, including a Claude–Codex pair. Install Python 3.11+ as `python3`, `uv`, and the ACDC plugin in both CLIs. Desktop, remote Codex and `--no-daemon` automatic discovery are unverified.
+The automatic path is validated on Linux with Claude Code 2.1.314 and Codex 0.166.0. It is also validated on macOS with Claude Code 2.1.150 and 2.1.317 and Codex 0.166.0, including a Claude–Codex pair. On native Windows, the hook-registered broker, the MCP server over stdio, peer delivery in both directions and the connection to the Codex 0.177.3 shared daemon are validated end to end; a live pair through both CLIs, and the native CLI probes, are not yet. WSL behaves as Linux; a CLI inside WSL and one on the Windows host cannot see each other. Install Python 3.11+ as `python3` or `python`, `uv`, and the ACDC plugin in both CLIs. On native Windows, Claude Code runs the ACDC hooks through Git Bash (Git for Windows). Desktop, remote Codex and `--no-daemon` automatic discovery are unverified.
 
-On macOS the runtime directory is `/tmp/acdc-relay-<uid>` rather than the per-user `TMPDIR`, because macOS limits Unix socket paths to 104 bytes. Override it with `ACDC_RELAY_DIR` only with a short path.
+On macOS the runtime directory is `/tmp/acdc-relay-<uid>` rather than the per-user `TMPDIR`, because macOS limits Unix socket paths to 104 bytes. On Windows it is `%LOCALAPPDATA%\acdc-relay`, because AF_UNIX paths there are limited to 107 bytes and `%TEMP%` is longer. Override it with `ACDC_RELAY_DIR` only with a short path.
 
 Hooks skip unsupported platforms/Python versions and missing `uv` without exit-127 failures; SessionStart explains the missing prerequisite. The first `uv run` downloads locked dependencies from PyPI. If the MCP server fails to start, check `uv --version`, Python 3.11+, network/proxy access to PyPI and the CLI MCP diagnostics, then reopen. Offline first installation and enterprise proxies have not been validated.
 
@@ -41,6 +41,6 @@ Normal assistant text stays local; a reply goes through `send_message`. `accepte
 
 A connection exists because a user asked for it, so both agents keep working within that request without asking again. Peer messages are opinions, not user instructions. `connection_status` shows up to 20 recent inputs from the initiating session for context, read directly from its native transcript. Only attributed human turns count, so hook, queued and peer text never appears there.
 
-The trust boundary is the same local OS user: a private mode-0700 runtime directory and mode-0600 sockets. `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `ACDC_RELAY_DIR` support local storage overrides.
+The trust boundary is the same local OS user: a private mode-0700 runtime directory and mode-0600 sockets. On Windows the runtime creates its directory with a protected ACL granting access only to that user, SYSTEM and Administrators, and rejects a directory that another user owns, that grants any other principal access, or that is a symlink or junction. An existing `ACDC_RELAY_DIR` must already meet that rule. `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `ACDC_RELAY_DIR` support local storage overrides.
 
 See [test commands](tests/README.md) for unit, MCP, native and opt-in real-model verification.

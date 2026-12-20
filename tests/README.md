@@ -3,12 +3,14 @@
 From the repository root:
 
 ```sh
-python3 -m unittest discover -s tests -q
+python3 -m unittest discover -s tests -q   # `python` on Windows
 npm ci --ignore-scripts --prefix tests/mcp
 npm test --prefix tests/mcp
 ```
 
-Native CLI integration uses temporary homes, the installed plugin and a local mock model. It does not call paid model APIs. Install the supported CLI versions and `uv` first:
+The unit suite runs on Linux, macOS and Windows; on Windows the shell-script tests need Git for Windows. The Node MCP contract test runs on Linux, where `process.title` is reported as the process name.
+
+Native CLI integration (Linux and macOS) uses temporary homes, the installed plugin and a local mock model. It does not call paid model APIs. Install the supported CLI versions and `uv` first:
 
 ```sh
 python3 tests/native_auto_connect_probe.py pair --blank --check-multi

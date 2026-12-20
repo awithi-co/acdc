@@ -42,7 +42,10 @@ class EvidenceTests(unittest.TestCase):
             else self.home / "claude/projects/project" / f"{A}.jsonl"
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        path.write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+            encoding="utf-8",
+        )
         return path
 
     def codex_turn(self, trigger, text, event="request-1", session=A):

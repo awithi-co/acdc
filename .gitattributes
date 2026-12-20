@@ -1,0 +1,3 @@
+# Plugins install by git checkout; keep LF so shell scripts run under Git Bash on
+# Windows and every platform hashes the same runtime bytes.
+* text=auto eol=lf
