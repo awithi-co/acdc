@@ -33,6 +33,5 @@
     ],
     "developerName": "awithi-co"
   },
-  "mcpServers": "./.mcp.json",
-  "hooks": "./hooks/hooks.json"
+  "mcpServers": "./.mcp.json"
 }

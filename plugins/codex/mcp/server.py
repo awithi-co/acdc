@@ -8,17 +8,18 @@ import argparse
 import asyncio
 import json
 import os
-import signal
 
 from mcp import types
 from mcp.server import Server
 from mcp.server.models import InitializationOptions
 from mcp.server.stdio import stdio_server
+from platform_compat import on_termination
 from version import VERSION
 from relay import Relay
 from session import (
     local_record,
     ensure_codex_discovery,
+    register_codex_thread,
     project_key,
     current_cwd,
     relay_root,
@@ -48,6 +49,12 @@ async def main():
             if meta is not None:
                 caller_id = getattr(meta, "threadId", None) or caller_id
         record = local_record(root, args.agent, caller_id)
+        if not record and args.agent == "codex" and caller_id:
+            try:
+                await register_codex_thread(caller_id)
+            except ValueError:
+                pass  # Reported below as an unregistered session.
+            record = local_record(root, args.agent, caller_id)
         if record:
             try:
                 return await relay.request(record["id"], {"op": "describe"}, timeout=1)
@@ -60,7 +67,7 @@ async def main():
             raise ValueError(
                 "This session is not registered yet. Enable and trust ACDC hooks, run /reload-plugins and send a prompt."
                 if args.agent == "claude"
-                else "This session is not registered yet; send a prompt in this Codex session first, then retry or reload the plugin."
+                else "This Codex thread is not registered yet; send a prompt in it and retry. If it still fails, reload the plugin."
             )
         return broker["id"]
 
@@ -76,11 +83,11 @@ async def main():
         ),
         types.Tool(
             name="send_message",
-            description="Send a message to the connected session; omit to. Acceptance is not proof of reading.",
+            description="Post to this session's room. Every member reads it; to names who should answer (member IDs, or ['all']) and may be omitted with one other member. Acceptance is not proof of reading.",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string"},
+                    "to": {"type": "array", "items": {"type": "string"}},
                     "text": {"type": "string", "minLength": 1},
                 },
                 "required": ["text"],
@@ -89,7 +96,7 @@ async def main():
         ),
         types.Tool(
             name="connect_peer",
-            description="Connect the session the user chose or named, using its live ID from list_peers. Follow-ups keep this connection.",
+            description="Invite the session the user chose or named into this session's room, creating the room if needed, using its live ID from list_peers. Call once per session to add more.",
             inputSchema={
                 "type": "object",
                 "properties": {"to": {"type": "string"}},
@@ -99,7 +106,7 @@ async def main():
         ),
         types.Tool(
             name="disconnect_peer",
-            description="End this collaboration on both sides and discard pending messages.",
+            description="Leave the room. A room left with one member closes.",
             inputSchema={
                 "type": "object",
                 "properties": {},
@@ -108,10 +115,19 @@ async def main():
         ),
         types.Tool(
             name="connection_status",
-            description="Show the current connection and, for context, the initiating user's recent inputs read directly from their session.",
+            description="Show the room's members, who started it, how many agent posts may still wake members, and, for context, the starting user's recent inputs read directly from their session.",
             inputSchema={
                 "type": "object",
                 "properties": {},
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="read_room",
+            description="Read the room's messages after seq since (default: from the start), oldest first, one page at a time; next_since continues.",
+            inputSchema={
+                "type": "object",
+                "properties": {"since": {"type": "integer", "minimum": 0}},
                 "additionalProperties": False,
             },
         ),
@@ -157,30 +173,25 @@ async def main():
         elif name == "connection_status":
             result = {
                 "self": public_view(broker) if broker else None,
-                "peer": None,
-                "connected": False,
+                "room": None,
                 "user_request_evidence": {"requests": []},
             }
-            if broker and broker.get("connected_to"):
+            if broker and broker.get("room"):
                 try:
-                    peer = await relay.request(
-                        broker["connected_to"], {"op": "describe"}, timeout=1
-                    )
-                    result["peer"] = public_view(peer)
-                    result["connected"] = peer.get("connected_to") == broker["id"]
-                    result["user_request_evidence"] = await relay.request(
-                        broker["id"], {"op": "user_request_evidence"}
-                    )
+                    result.update(await relay.request(broker["id"], {"op": "status"}))
                 except (ConnectionError, ValueError):
                     pass
+        elif name == "read_room":
+            result = await relay.request(
+                require(broker), {"op": "read", "since": arguments.get("since", 0)}
+            )
         else:
             raise ValueError("Unknown tool")
         return [
             types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))
         ]
 
-    task = asyncio.current_task()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    on_termination(asyncio.current_task().cancel)
     async with stdio_server() as (read, write):
         await server.run(
             read,

@@ -44,6 +44,10 @@ HOLDER = (
 )
 
 
+@unittest.skipUnless(
+    sys.platform.startswith("linux") or sys.platform == "darwin",
+    "open files are read from /proc or libproc; Windows reports none",
+)
 class EmbeddedCodexTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         sys.path.insert(0, str(SOURCE.parent))
@@ -71,7 +75,7 @@ class EmbeddedCodexTests(unittest.IsolatedAsyncioTestCase):
         path = write_rollout(self.home, THREAD)
         with open(path):
             with patch.object(subprocess, "run", side_effect=AssertionError("spawned")):
-                files = sys.modules["lifecycle"].open_files(os.getpid())
+                files = sys.modules["platform_compat"].open_files(os.getpid())
                 self.assertIn(str(path), [str(Path(f).resolve()) for f in files])
                 self.assertTrue(sys.modules["lifecycle"].alive(os.getpid()))
 
@@ -102,19 +106,19 @@ class EmbeddedCodexTests(unittest.IsolatedAsyncioTestCase):
 
         owner = self.holder(write_rollout(self.home, THREAD))
         relay = self.module.SessionRelay(self.relay, "codex", self.home, THREAD, owner.pid, embedded=True)
-        relay.connected = "claude-peer"
-        sender = {"id": "claude-peer", "agent": "claude", "name": "peer"}
+        relay.room = "room"
+        relay.collect = lambda: ("hi", False)
         with patch.object(self.module, "queue_codex", queue):
-            self.assertEqual((await relay.receive(sender, "hi"))["status"], "queued")
+            self.assertEqual((await relay.wake("room"))["status"], "queued")
             # The CLI moved to another thread: this one is no longer loaded.
             relay.thread_id = SUBAGENT
             with self.assertRaisesRegex(ValueError, "closed"):
-                await relay.receive(sender, "hi")
+                await relay.wake("room")
             relay.thread_id = THREAD
             owner.kill()
             owner.wait()
             with self.assertRaisesRegex(ValueError, "closed"):
-                await relay.receive(sender, "hi")
+                await relay.wake("room")
         self.assertEqual(queued, [THREAD])
 
     def discover(self, owner):

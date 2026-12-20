@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 
 VERSION = "0.8.0"
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 
 def _runtime_id():

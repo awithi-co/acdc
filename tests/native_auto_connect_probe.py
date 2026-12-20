@@ -433,7 +433,7 @@ def probe(agent, automatic=False, paired=False, blank=False, check_multi=False, 
                     try:
                         await sender.connect(target['id'])
                         for n in (2,3):
-                            await sender.send(target['id'],f'ACDC_AUTO_PING_{n}')
+                            await sender.send([target['id']],f'ACDC_AUTO_PING_{n}')
                             # Pump the interactive CLI while awaiting model receipt.
                             deadline=time.monotonic()+45
                             while time.monotonic()<deadline:
@@ -441,20 +441,18 @@ def probe(agent, automatic=False, paired=False, blank=False, check_multi=False, 
                                 if any(f'ACDC_AUTO_PING_{n}' in json.dumps(r.get('messages',r.get('input'))) for r in server.requests):break
                                 await asyncio.sleep(.02)
                             else:raise AssertionError(terminal.output.decode(errors='replace')[-8000:])
-                        await sender.disconnect()
                         if no_daemon:
                             await closed_recipient_check(sender,target)
+                        await sender.disconnect()
                     finally:
                         await sender.close()
                 async def closed_recipient_check(sender,target):
                     # A message queued for a closed CLI would run when the thread is resumed.
                     nonlocal terminal
                     terminal.close()
-                    try:
-                        await sender.send(target['id'],'ACDC_AFTER_CLOSE')
-                        raise AssertionError('Delivery to a closed Codex CLI was accepted')
-                    except (ValueError,ConnectionError) as error:
-                        print(agent,'closed_recipient_refused:',str(error)[:80],flush=True)
+                    woken=(await sender.send([target['id']],'ACDC_AFTER_CLOSE'))['woken']
+                    assert woken[target['id']]=='unreachable','Delivery to a closed Codex CLI was accepted'
+                    print(agent,'closed_recipient_refused',flush=True)
                     before=len(server.requests)
                     terminal=Terminal([p for p in command if p!='Reply READY only. Do not use tools.']+['resume',target['thread_id']],env,tmp)
                     deadline=time.monotonic()+15

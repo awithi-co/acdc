@@ -8,10 +8,10 @@ from pathlib import Path
 import re
 
 from evidence import first_codex_request
-from lifecycle import command_args, open_files
+from platform_compat import command, command_line, connect_unix_socket, open_files
 from version import VERSION
 
-ROLLOUT = re.compile(r"/rollout-[^/]*\.jsonl$")
+ROLLOUT = re.compile(r"[/\\]rollout-[^/\\]*\.jsonl$")
 MAX_HEADER_BYTES = 4 * 1024 * 1024
 
 
@@ -26,7 +26,7 @@ def daemon_socket_present():
 
 def embedded_cli(pid):
     """A --no-daemon Codex CLI runs its own server, so only its files reveal its threads."""
-    return "--no-daemon" in command_args(pid)
+    return "--no-daemon" in command_line(pid).replace("\0", " ").split()
 
 
 def rollout_header(path):
@@ -125,7 +125,8 @@ class EmbeddedThreads:
 
 async def queue_codex(thread_id, text):
     process = await asyncio.create_subprocess_exec(
-        "codex", "queue", "--thread", thread_id, "--message", text,
+        *command("codex"), "queue", "--thread", thread_id, "--message", text,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -171,15 +172,18 @@ class DaemonConnection:
 @asynccontextmanager
 async def connect_daemon():
     process = await asyncio.create_subprocess_exec(
-        "codex",
+        *command("codex"),
         "app-server",
         "daemon",
         "version",
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), 5)
+        # asyncio.timeout, unlike wait_for before Python 3.12, never drops a cancellation.
+        async with asyncio.timeout(5):
+            output, _ = await process.communicate()
     finally:
         if process.returncode is None:
             process.kill()
@@ -189,10 +193,13 @@ async def connect_daemon():
         raise ValueError(
             "No running shared Codex daemon; automatic discovery is unavailable"
         )
-    from websockets.asyncio.client import unix_connect
+    from websockets.asyncio.client import connect
 
-    async with unix_connect(
-        status["socketPath"], max_size=2 * 1024 * 1024, open_timeout=5
+    async with connect(
+        "ws://localhost/",
+        sock=connect_unix_socket(status["socketPath"]),
+        max_size=2 * 1024 * 1024,
+        open_timeout=5,
     ) as socket:
         connection = DaemonConnection(socket)
         await connection.rpc(

@@ -25,7 +25,7 @@ description: Use when the user asks Claude to find content in past sessions by t
 
 2. Resolve the current transcript path:
    - Try `$CLAUDE_TRANSCRIPT_PATH`
-   - Otherwise: read `~/.claude/sessions/<pid>.json` and construct `~/.claude/projects/<escaped-cwd>/<session-uuid>.jsonl` (`<escaped-cwd>` = `pwd` with `/` → `-`)
+   - Otherwise: read `~/.claude/sessions/<pid>.json` and construct `~/.claude/projects/<escaped-cwd>/<session-uuid>.jsonl` (`<escaped-cwd>` = the working directory with every non-alphanumeric character → `-`, so `/a/b_c` → `-a-b-c` and `C:\a\b` → `C--a-b`)
    - Fallback: latest-mtime `*.jsonl` under `~/.claude/projects/<escaped-cwd>/`
 
 3. Run the helper.

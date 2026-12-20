@@ -15,7 +15,7 @@ ACDC reads your local Claude Code and Codex sessions to put the context back whe
 | `resume-codex-session` (Claude side) / `resume-claude-session` (Codex side) | Cross-agent handoff: read the prior session and current repo state, then hand a structured summary to the new agent so it continues rather than echoes the last few messages. | "resume the codex session called api-refactor" |
 | `recall-session` | Self-recall: look up your own past session by name or UUID. Returns a timeline summary — what you decided, what changed, where you left off. | "show me yesterday's api-refactor session" |
 | `recall-context` | Topic search: find where you discussed something across your sessions, even pre-compaction in the current one. | "where did we decide on the ACDC name" |
-| `collaborate` | Discover another running CLI session, confirm the counterpart once, and exchange questions and reviews while preserving both conversations. | "Discuss this design with Codex" |
+| `collaborate` | Discover running CLI sessions, confirm them once, and discuss in one room with any number of Claude Code and Codex sessions while preserving each conversation. | "Discuss this design with Codex and the other Claude" |
 
 Six skills per agent, each plugin self-contained.
 
@@ -23,7 +23,7 @@ Six skills per agent, each plugin self-contained.
 
 Install the updated plugins, open `claude` and `codex` normally, and ask either one to collaborate. ACDC discovers available sessions and asks which one to connect; follow-ups keep that selection. No session UUID, Python launcher, port configuration, or Claude channel flag is needed for the automatic CLI path. Initial plugin/tool trust still applies.
 
-Verified with Claude Code 2.1.314 and Codex 0.166.0 on Linux; the same pair is verified on macOS with Claude Code 2.1.317, including Codex launched with `--no-daemon` as Orca does. Claude receives through a bundled background hook; Codex uses its existing shared daemon, or the sessions a `--no-daemon` CLI holds open, and its native queue. Discovery and waiting do not call a model. Message bodies are held only in a bounded live-session buffer, never an ACDC message database. The MCP runtime requires uv/Python 3.11+. See [delivery semantics, permissions, and supported modes](RELAY.md). Desktop support is not yet claimed.
+Verified with Claude Code 2.1.314 and Codex 0.166.0 on Linux; the same pair is verified on macOS with Claude Code 2.1.317, including Codex launched with `--no-daemon` as Orca does. Native Windows and WSL run the same runtime; on Windows the hooks, MCP server, brokers and Codex daemon connection are verified end to end with Codex 0.177.3, and the Claude desktop app and Codex Desktop have exchanged room messages live. Claude receives through a bundled background hook; Codex uses its existing shared daemon, or the sessions a `--no-daemon` CLI holds open, and its native queue. Discovery and waiting do not call a model. Message bodies are held only in a bounded live-session buffer, never an ACDC message database. The MCP runtime requires uv/Python 3.11+. See [delivery semantics, permissions, and supported modes](RELAY.md). Desktop apps on macOS and Linux are not yet verified.
 
 ## Knowledge: OKF
 
@@ -129,7 +129,7 @@ history.jsonl                                          per-prompt log
 
 ## Requirements
 
-Recall and handoff need Python 3. CLI collaboration additionally requires Linux or macOS, Python 3.11+ on PATH as `python3`, and `uv` for the locked MCP dependencies. See [supported modes and recovery](RELAY.md).
+Recall and handoff need Python 3. CLI collaboration additionally requires Linux, macOS, Windows or WSL, Python 3.11+ on PATH as `python3` or `python`, and `uv` for the locked MCP dependencies. On native Windows, Claude Code runs the ACDC hooks through Git Bash, so install Git for Windows. See [supported modes and recovery](RELAY.md).
 
 The OKF bundle checker additionally needs [Node.js](https://nodejs.org) on PATH. Only `okf_check.sh` uses it; the recall and handoff skills do not.
 

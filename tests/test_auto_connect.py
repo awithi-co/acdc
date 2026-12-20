@@ -7,14 +7,16 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
+import types
 import unittest
 import subprocess
 import warnings
 from unittest.mock import patch
 
-from process_support import SOCKET_TMP, process_state
+from process_support import cleanup_temporary, SOCKET_TMP, WINDOWS, posix_shell, process_state
 
 SOURCE = Path(__file__).parents[1] / "plugins/claude/mcp/session.py"
 
@@ -27,7 +29,7 @@ class HookPackagingTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         for platform, version, uv in [
-            ("win32", (3, 12), "/bin/uv"),
+            ("aix", (3, 12), "/bin/uv"),
             ("linux", (3, 10), "/bin/uv"),
             ("linux", (3, 12), None),
         ]:
@@ -44,14 +46,17 @@ class HookPackagingTests(unittest.TestCase):
                 self.assertIn("ACDC:", output.getvalue())
 
     def test_missing_python_reports_prerequisite_without_hook_exit_127(self):
-        for agent in ("claude", "codex"):
+        shell = posix_shell("sh")
+        if shell is None:
+            self.skipTest("Git Bash is required on Windows")
+        for agent in ("claude",):
             path = SOURCE.parents[2] / agent / "hooks/hooks.json"
-            hooks = json.loads(path.read_text())["hooks"]
+            hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
             for event, groups in hooks.items():
                 for group in groups:
                     for hook in group["hooks"]:
                         result = subprocess.run(
-                            ["/bin/sh", "-c", hook["command"]],
+                            [*(shell or ["/bin/sh"]), "-c", hook["command"]],
                             env={"PATH": "/nonexistent"},
                             capture_output=True,
                             text=True,
@@ -63,6 +68,29 @@ class HookPackagingTests(unittest.TestCase):
                         self.assertIn("Python 3.11+", result.stderr)
 
 
+def posts(delivery):
+    """The post texts in a rendered delivery, in order."""
+    body = json.loads(delivery.split("\n", 1)[1])
+    return [m for m in body["messages"] if "text" in m]
+
+
+class _ClosingWriter:
+    def __init__(self):
+        self.closed = False
+
+    def write(self, data):
+        raise AssertionError("a closed relay must not answer")
+
+    async def drain(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+    async def wait_closed(self):
+        pass
+
+
 class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         sys.path.insert(0, str(SOURCE.parent))
@@ -71,7 +99,7 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
         self.temp = tempfile.TemporaryDirectory(dir=SOCKET_TMP)
-        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(cleanup_temporary, self.temp)
         self.root = Path(self.temp.name) / "s"
         self.a = await self.session("codex", "/a", "11111111-1111-1111-1111-111111111111")
         self.b = await self.session("claude", "/b", "22222222-2222-2222-2222-222222222222")
@@ -85,65 +113,78 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
     async def test_unselected_session_cannot_receive_work(self):
         with self.assertRaisesRegex(ValueError, "connect"):
             await self.a.send(self.b.id, "review")
-        self.assertEqual(self.b.pending.qsize(), 0)
+        self.assertFalse(self.b.woken.is_set())
 
     async def test_selection_binds_both_sides_and_followups_keep_target(self):
         result = await self.a.connect(self.b.id)
         self.assertEqual(result["peer"]["id"], self.b.id)
-        self.assertEqual(self.b.connected, self.a.id)
-        self.assertEqual((await self.a.send(None, "review"))["status"], "accepted")
-        [message] = await self.b.take()
+        self.assertIsNotNone(self.b.room)
+        self.assertEqual(self.b.room, self.a.room)
+        result = await self.a.send(None, "review")
+        self.assertEqual(result["woken"], {self.b.id: "accepted"})
+        [message] = posts(await self.b.take())
         self.assertEqual(message["text"], "review")
-        self.assertEqual(message["sender"]["id"], self.a.id)
+        self.assertEqual(message["from_id"], self.a.id)
 
     async def test_patch_builds_with_the_same_protocol_can_connect(self):
         self.b.runtime_id = "other-build"
         await self.a.connect(self.b.id)
-        self.assertEqual(self.a.connected, self.b.id)
+        self.assertEqual(self.a.room, self.b.room)
 
     async def test_different_protocol_cannot_connect(self):
         self.b.protocol_version = -1
         with self.assertRaisesRegex(ValueError, "update"):
             await self.a.connect(self.b.id)
-        self.assertIsNone(self.a.connected)
-        self.assertIsNone(self.b.connected)
+        self.assertIsNone(self.a.room)
+        self.assertIsNone(self.b.room)
 
     async def test_connection_is_not_stolen_or_self_targeted(self):
         c = await self.session("codex", "/c", "33333333-3333-3333-3333-333333333333")
         await self.a.connect(self.b.id)
-        with self.assertRaisesRegex(ValueError, "connected"):
+        d = await self.session("claude", "/d", "44444444-4444-4444-4444-444444444444")
+        await c.connect(d.id)
+        with self.assertRaisesRegex(ValueError, "another room"):
             await c.connect(self.b.id)
-        self.assertEqual(self.b.connected, self.a.id)
+        self.assertEqual(self.b.room, self.a.room)
         with self.assertRaises(ValueError):
             await self.a.connect(self.a.id)
 
     async def test_simultaneous_reciprocal_selection_stays_connected(self):
         await asyncio.gather(self.a.connect(self.b.id), self.b.connect(self.a.id))
         await self.a.send(self.b.id, "still connected")
-        self.assertEqual((await self.b.take())[0]["text"], "still connected")
+        self.assertEqual(self.a.room, self.b.room)
+        self.assertEqual(posts(await self.b.take())[0]["text"], "still connected")
 
-    async def test_disconnect_discards_pending_and_blocks_later_messages(self):
+    async def test_disconnect_closes_a_two_member_room_and_blocks_later_messages(self):
         await self.a.connect(self.b.id)
+        room = self.a.room
         await self.a.send(self.b.id, "pending")
         await self.a.disconnect()
-        self.assertIsNone(self.b.connected)
-        self.assertEqual(self.b.pending.qsize(), 0)
+        self.assertIsNone(self.b.room)
+        self.assertFalse(self.b.woken.is_set())
+        self.assertFalse(self.module.room_path(self.root, room).exists())
         with self.assertRaisesRegex(ValueError, "connect"):
             await self.a.send(self.b.id, "late")
 
-    async def test_closed_peer_reports_failure_instead_of_reaching_a_replacement(self):
+    async def test_closed_peer_is_reported_unreachable_instead_of_reaching_a_replacement(self):
         await self.a.connect(self.b.id)
         await self.b.close()
-        with self.assertRaises(ConnectionError):
-            await self.a.send(self.b.id, "late")
+        result = await self.a.send(self.b.id, "late")
+        self.assertEqual(result["woken"], {self.b.id: "unreachable"})
 
     async def test_message_limits_and_private_runtime_files(self):
         await self.a.connect(self.b.id)
         for text in ("", "x" * 17000):
             with self.assertRaises(ValueError):
                 await self.a.send(self.b.id, text)
-        self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(self.b.path.stat().st_mode & 0o777, 0o600)
+        if WINDOWS:
+            # The per-user profile ACL protects the directory; mode bits are not modeled.
+            import platform_compat
+
+            self.assertTrue(platform_compat.is_private_dir(self.root))
+        else:
+            self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(self.b.path.stat().st_mode & 0o777, 0o600)
 
     async def test_recipient_can_read_the_initiating_users_recent_inputs(self):
         native = Path(self.temp.name) / "claude/projects/project" / f"22222222-2222-2222-2222-222222222222.jsonl"
@@ -178,15 +219,20 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         texts = ["가" * 4000, "😀" * 4000, "last"]
         for text in texts:
             await self.a.send(self.b.id, text)
-        received = []
+        received, deliveries = [], 0
         while len(received) < 3:
-            batch = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
-            received.extend(row["text"] for row in batch)
+            delivery = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
+            self.assertLessEqual(len(delivery.encode()), self.module.DELIVERY_BYTES)
+            received.extend(row["text"] for row in posts(delivery))
+            deliveries += 1
         self.assertEqual(received, texts)
+        self.assertGreater(deliveries, 1)
 
     async def test_dead_watcher_leaves_the_message_for_its_replacement(self):
+        from platform_compat import open_unix_connection
+
         await self.a.connect(self.b.id)
-        _, writer = await asyncio.open_unix_connection(self.b.path)
+        _, writer = await open_unix_connection(self.b.path, limit=65536)
         writer.write(b'{"op":"watch"}\n')
         await writer.drain()
         await asyncio.sleep(0.05)
@@ -194,8 +240,8 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         await writer.wait_closed()
         await asyncio.sleep(0.05)
         await self.a.send(self.b.id, "kept")
-        batch = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
-        self.assertEqual(batch[0]["text"], "kept")
+        delivery = await self.b.request(self.b.id, {"op": "watch"}, timeout=2)
+        self.assertEqual(posts(delivery)[0]["text"], "kept")
 
     async def test_close_cancels_an_idle_watcher(self):
         waiting = asyncio.create_task(
@@ -203,10 +249,47 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.sleep(0.03)
         try:
-            await asyncio.wait_for(self.b.close(), 0.3)
+            # A watcher waits up to a day; slow CI runners need more than 0.3 s, but
+            # finishing before the 2 s client timeout shows close did not wait for it.
+            await asyncio.wait_for(self.b.close(), 1.5)
         finally:
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
+
+    async def test_close_cancels_a_handler_whose_request_arrives_at_the_same_time(self):
+        # Python 3.11's asyncio.wait_for returned the line and dropped this cancel,
+        # so the handler went on to watch and close() waited for it.
+        class Writer:
+            def write(self, data):
+                pass
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+            async def wait_closed(self):
+                pass
+
+        reader = asyncio.StreamReader()
+        handler = asyncio.create_task(self.b.handle(reader, Writer()))
+        await asyncio.sleep(0)  # The handler now waits for its request line.
+        reader.feed_data(b'{"op":"watch"}\n')
+        try:
+            await asyncio.wait_for(self.b.close(), 1)
+        finally:
+            handler.cancel()
+            await asyncio.gather(handler, return_exceptions=True)
+
+    async def test_connection_that_starts_after_close_is_dropped(self):
+        await self.b.close()
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"op":"watch"}\n')
+        writer = _ClosingWriter()
+        await asyncio.wait_for(self.b.handle(reader, writer), 1)
+        self.assertTrue(writer.closed)
+        self.assertFalse(self.b.connections)
 
     async def test_codex_title_and_preview_follow_native_metadata(self):
         fallback = self.a.name
@@ -217,9 +300,88 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         row = self.a.describe()
         self.assertEqual((row["name"], row["native_name"]), ("다음 검토", "다음 검토"))
         self.assertEqual(len(row["preview"]), 240)
-        self.assertEqual(row["connected_to"], self.b.id)
+        self.assertEqual(row["room"], self.b.room)
         await self.a.process({"op": "thread_metadata", "thread": {"name": None}})
         self.assertEqual(self.a.name, fallback)
+
+    async def test_an_undiscovered_codex_thread_registers_itself_unless_a_subagent(self):
+        tid = "55555555-5555-5555-5555-555555555555"
+        calls = []
+
+        async def hook(action, agent, data, owner=None):
+            calls.append((action, agent, data))
+
+        for source, expected in [("vscode", 1), ({"subagent": {"depth": 1}}, 0)]:
+            calls.clear()
+            meta = {"id": tid, "cwd": self.temp.name, "source": source}
+            with (
+                patch.object(self.module, "codex_thread_meta", return_value=meta),
+                patch.object(self.module, "hook", hook),
+            ):
+                await self.module.register_codex_thread(tid)
+            self.assertEqual(len(calls), expected, source)
+        with (
+            patch.object(self.module, "codex_thread_meta", return_value=None),
+            patch.object(self.module, "hook", hook),
+        ):
+            calls.clear()
+            await self.module.register_codex_thread(tid)
+            self.assertEqual(calls, [])
+        meta = {"id": tid, "cwd": self.temp.name}
+        with (
+            patch.object(self.module, "codex_thread_meta", return_value=meta),
+            patch.object(self.module, "hook", hook),
+        ):
+            await self.module.register_codex_thread(tid)
+        self.assertEqual(
+            calls[-1],
+            (
+                "start",
+                "codex",
+                {"session_id": tid, "cwd": self.temp.name, "controller_pid": os.getpid()},
+            ),
+        )
+
+    async def discover_with_fake_clock(self, socket_present, until=70):
+        """Run discovery for `until` simulated seconds; return when the daemon was probed."""
+        owner = os.getpid()
+        clock, probes = [0.0], []
+        stop = self.module.discovery_stop_path(self.root, owner)
+
+        @contextlib.asynccontextmanager
+        async def no_daemon():
+            probes.append(clock[0])
+            raise ValueError("No running shared Codex daemon")
+            yield
+
+        async def sleep(delay):
+            clock[0] += delay
+            if clock[0] >= until:
+                stop.touch()
+
+        loop = asyncio.get_running_loop()
+        # The loop imports websockets lazily; CI runs without it installed.
+        exceptions = types.ModuleType("websockets.exceptions")
+        exceptions.WebSocketException = type("WebSocketException", (Exception,), {})
+        with (
+            patch.dict(sys.modules, {"websockets": types.ModuleType("websockets"), "websockets.exceptions": exceptions}),
+            patch.dict(os.environ, {"ACDC_RELAY_DIR": str(self.root)}),
+            patch.object(self.module, "connect_daemon", no_daemon),
+            patch.object(self.module, "daemon_socket_present", lambda: socket_present),
+            patch.object(self.module, "embedded_cli", lambda pid: False),
+            patch.object(self.module.EmbeddedThreads, "loaded", lambda self: None),
+            patch.object(self.module.asyncio, "sleep", sleep),
+            patch.object(loop, "time", lambda: clock[0]),
+        ):
+            await self.module.discover_codex_sessions(owner)
+        return probes
+
+    async def test_discovery_backs_off_while_a_daemon_socket_has_no_daemon(self):
+        # Codex Desktop leaves the socket file but never runs the shared daemon.
+        self.assertEqual(await self.discover_with_fake_clock(True), [0, 2, 4, 8, 16, 32, 62])
+
+    async def test_discovery_never_probes_without_a_daemon_socket(self):
+        self.assertEqual(await self.discover_with_fake_clock(False), [])
 
     async def test_failed_thread_poll_keeps_the_session_and_its_pair(self):
         await self.a.connect(self.b.id)
@@ -239,7 +401,7 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
                 failing, self.module.Relay(self.root), self.root, os.getpid(), registered
             )
         self.assertEqual(registered, {"11111111-1111-1111-1111-111111111111"})
-        self.assertEqual(self.a.connected, self.b.id)
+        self.assertEqual(self.a.room, self.b.room)
         self.assertFalse(self.a.stop.is_set())
 
     async def test_claude_watch_registers_a_broker_without_session_start(self):
@@ -275,9 +437,16 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
                 if record:
                     try:
                         os.waitpid(record["pid"], 0)
-                    except ChildProcessError:
+                    except OSError:  # Not a child, or a PID rather than a handle on Windows.
                         pass
+                    # The broker's working directory is the relay root, which
+                    # Windows cannot remove until the broker has exited.
+                    for _ in range(250):
+                        if not self.module.alive(record["pid"]):
+                            break
+                        await asyncio.sleep(0.02)
 
+    @unittest.skipIf(WINDOWS, "Windows cannot remove a running process's working directory")
     async def test_hook_survives_removed_plugin_cache_launch_directory(self):
         code = """
 import asyncio,os
@@ -340,7 +509,10 @@ asyncio.run(run())
     async def test_exited_unreaped_process_is_not_alive(self):
         child = subprocess.Popen([sys.executable, "-c", "pass"])
         try:
-            for _ in range(200):
+            if WINDOWS:
+                # Popen keeps its handle, so the exited process object remains.
+                child.wait()
+            for _ in range(0 if WINDOWS else 200):
                 if process_state(child.pid) == "Z":
                     break
                 await asyncio.sleep(0.01)
@@ -389,19 +561,36 @@ asyncio.run(run())
         bindir = Path(self.temp.name) / "bin"
         bindir.mkdir()
         capture = Path(self.temp.name) / "args.json"
-        executable = bindir / "codex"
-        executable.write_text(
-            "#!/usr/bin/env python3\nimport json,sys\n"
-            f'open({str(capture)!r},"w").write(json.dumps(sys.argv[1:]))\n'
-        )
-        executable.chmod(0o700)
+        if WINDOWS:
+            # npm's .cmd shim layout; the runtime must run its Node entry point,
+            # never the batch file, so message text bypasses cmd.exe parsing.
+            if not shutil.which("node"):
+                self.skipTest("node is required for the npm shim layout")
+            script = bindir / "node_modules/@openai/codex/bin/codex.js"
+            script.parent.mkdir(parents=True)
+            script.write_text(
+                "require('fs').writeFileSync("
+                f"{json.dumps(str(capture))}, JSON.stringify(process.argv.slice(2)))\n"
+            )
+            (bindir / "codex.cmd").write_text(
+                '@ECHO off\r\n"node"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
+            )
+            text = 'review "&echo injected&" %PATH%\nnext line'
+        else:
+            executable = bindir / "codex"
+            executable.write_text(
+                "#!/usr/bin/env python3\nimport json,sys\n"
+                f'open({str(capture)!r},"w").write(json.dumps(sys.argv[1:]))\n'
+            )
+            executable.chmod(0o700)
+            text = "review"
         with patch.dict(
             os.environ, {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
         ):
-            await self.module.queue_codex("11111111-1111-1111-1111-111111111111", "review")
+            await self.module.queue_codex("11111111-1111-1111-1111-111111111111", text)
         self.assertEqual(
-            json.loads(capture.read_text()),
-            ["queue", "--thread", "11111111-1111-1111-1111-111111111111", "--message", "review"],
+            json.loads(capture.read_text(encoding="utf-8")),
+            ["queue", "--thread", "11111111-1111-1111-1111-111111111111", "--message", text],
         )
 
 

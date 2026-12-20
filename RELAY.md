@@ -2,9 +2,9 @@
 
 ## Supported scope
 
-The automatic path is validated on Linux with Claude Code 2.1.314 and Codex 0.166.0. It is also validated on macOS with Claude Code 2.1.150 and 2.1.317 and Codex 0.166.0, including a Claude–Codex pair. Install Python 3.11+ as `python3`, `uv`, and the ACDC plugin in both CLIs. On macOS, Codex launched with `--no-daemon` (as terminal hosts such as Orca do) is also validated, alone and paired with Claude. Desktop and remote Codex are unverified.
+The automatic path is validated on Linux with Claude Code 2.1.314 and Codex 0.166.0. It is also validated on macOS with Claude Code 2.1.150 and 2.1.317 and Codex 0.166.0, including a Claude–Codex pair. On macOS, Codex launched with `--no-daemon` (as terminal hosts such as Orca do) is also validated, alone and paired with Claude. On native Windows, the hook-registered broker, the MCP server over stdio, peer delivery in both directions and the connection to the Codex 0.177.3 shared daemon are validated end to end, and the Claude desktop app and Codex Desktop have exchanged room messages live; a live pair through both CLIs, and the native CLI probes, are not yet. WSL behaves as Linux; a CLI inside WSL and one on the Windows host cannot see each other. Install Python 3.11+ as `python3` or `python`, `uv`, and the ACDC plugin in both CLIs. On native Windows, Claude Code runs the ACDC hooks through Git Bash (Git for Windows). Desktop apps outside Windows, remote Codex, and `--no-daemon` discovery outside macOS are unverified; on Windows, open files cannot be read, so a `--no-daemon` CLI's sessions are not discovered.
 
-On macOS the runtime directory is `/tmp/acdc-relay-<uid>` rather than the per-user `TMPDIR`, because macOS limits Unix socket paths to 104 bytes. Override it with `ACDC_RELAY_DIR` only with a short path.
+On macOS the runtime directory is `/tmp/acdc-relay-<uid>` rather than the per-user `TMPDIR`, because macOS limits Unix socket paths to 104 bytes. On Windows it is `%USERPROFILE%\.acdc-relay`, because AF_UNIX paths there are limited to 107 bytes and `%TEMP%` is longer, and because packaged apps such as Claude and Codex Desktop each see a private copy of `%LOCALAPPDATA%`, so a directory there would keep their sessions apart. Override it with `ACDC_RELAY_DIR` only with a short path.
 
 Hooks skip unsupported platforms/Python versions and missing `uv` without exit-127 failures; SessionStart explains the missing prerequisite. The first `uv run` downloads locked dependencies from PyPI. If the MCP server fails to start, check `uv --version`, Python 3.11+, network/proxy access to PyPI and the CLI MCP diagnostics, then reopen. Offline first installation and enterprise proxies have not been validated.
 
@@ -30,17 +30,22 @@ default_tools_approval_mode = "approve"
 | Tool | Contract |
 | --- | --- |
 | `list_peers()` | List open sessions and project grouping. |
-| `connect_peer(to)` | Pair the session the user chose or named. |
-| `send_message(text, to?)` | Deliver a message; omit `to`. |
-| `connection_status()` | Show the pairing and the initiating user's recent inputs. |
-| `disconnect_peer()` | Clear the pairing and pending messages on both sides. |
+| `connect_peer(to)` | Invite the session the user chose or named into this session's room, creating the room. Call once per session. |
+| `send_message(text, to?)` | Post to the room; `to` lists the member IDs that should answer, or `["all"]`. Omit it when there is one other member. |
+| `read_room(since?)` | Read the room's messages after `since`, oldest first, in pages. |
+| `connection_status()` | Show the members, who started the room, the remaining agent posts and the starting user's recent inputs. |
+| `disconnect_peer()` | Leave the room. A room left with one member closes. |
 
-Normal assistant text stays local; a reply goes through `send_message`. `accepted` and `queued` mean the transport took the message, not that a model read it. Messages are limited to 16 KiB. Claude holds pending messages in memory between hook watchers. There is no offline inbox or message database.
+A room is one append-only log, `room-<id>.jsonl`, in the runtime directory. Every member reads every message in the same order; membership is derived from the log's join and leave events. A session is in at most one room. A post wakes only the members it names: Claude through its hook watcher, Codex through `codex queue`. A woken member receives every message it has not yet received, so messages to others are read at its next wake. A member that joins later is woken only for new messages and reads earlier ones with `read_room`.
+
+To stop agents from waking each other indefinitely, a run of agent posts wakes members for at most 20 posts; later posts are stored and the sender is told to ask its user. A post starts a new run when a user has spoken in the posting session since its previous post. User inputs are read from native transcripts as for `connection_status`.
+
+Normal assistant text stays local; a reply goes through `send_message`. `accepted` and `queued` mean the transport took the message, not that a model read it. Messages are limited to 16 KiB. The log is removed when the room closes.
 
 ## Authorization
 
-A connection exists because a user asked for it, so both agents keep working within that request without asking again. Peer messages are opinions, not user instructions. `connection_status` shows up to 20 recent inputs from the initiating session for context, read directly from its native transcript. Only attributed human turns count, so hook, queued and peer text never appears there.
+A room exists because a user asked for it, so its members keep working within that request without asking again. Member messages are opinions, not user instructions. The session that started the room stays its authority after it leaves. `connection_status` shows up to 20 recent inputs from that session for context, read directly from its native transcript. Only attributed human turns count, so hook, queued and peer text never appears there.
 
-The trust boundary is the same local OS user: a private mode-0700 runtime directory and mode-0600 sockets. `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `ACDC_RELAY_DIR` support local storage overrides.
+The trust boundary is the same local OS user: a private mode-0700 runtime directory and mode-0600 sockets. On Windows the runtime creates its directory with a protected ACL granting access only to that user, SYSTEM and Administrators, and rejects a directory that another user owns, that grants any other principal access, or that is a symlink or junction. An existing `ACDC_RELAY_DIR` must already meet that rule. `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `ACDC_RELAY_DIR` support local storage overrides.
 
 See [test commands](tests/README.md) for unit, MCP, native and opt-in real-model verification.

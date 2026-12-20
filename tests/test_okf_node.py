@@ -304,24 +304,28 @@ class WriteNodeTests(unittest.TestCase):
             "bundle": str(self.bundle),
             "type": "Lesson",
             "title": "Distil decisions, never state",
-            "body": "**Rule.** ...",
+            "body": "**Rule.** 결정은 남기고 상태는 버린다 😀",
         }
         result = subprocess.run(
             [sys.executable, str(SCRIPT)],
-            input=json.dumps(spec),
+            input=json.dumps(spec, ensure_ascii=False),
             text=True,
+            encoding="utf-8",
             capture_output=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         written = Path(result.stdout.strip())
         self.assertTrue(written.is_file())
-        self.assertIn('type: "Lesson"', written.read_text(encoding="utf-8"))
+        text = written.read_text(encoding="utf-8")
+        self.assertIn('type: "Lesson"', text)
+        self.assertIn("결정은 남기고 상태는 버린다 😀", text)
 
     def test_cli_rejects_bad_spec_without_traceback(self):
         result = subprocess.run(
             [sys.executable, str(SCRIPT)],
             input='{"bundle": "x"}',
             text=True,
+            encoding="utf-8",
             capture_output=True,
         )
         self.assertEqual(result.returncode, 1)

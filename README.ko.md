@@ -15,7 +15,7 @@ ACDC는 로컬 Claude Code와 Codex 세션 저장소를 읽어서, 필요한 곳
 | `resume-codex-session` (Claude 측) / `resume-claude-session` (Codex 측) | 에이전트 간 인계: 이전 세션과 현재 레포 상태를 읽고, 구조화된 요약을 새 에이전트에게 넘겨서 마지막 몇 메시지를 그대로 되풀이하는 게 아니라 실제로 작업을 이어가게 합니다. | "api-refactor라는 codex 세션 이어받아줘" |
 | `recall-session` | 자가 회상: 본인의 과거 세션을 이름이나 UUID로 조회. 무엇을 결정했고, 무엇이 바뀌었고, 어디서 끊겼는지 타임라인 요약. | "어제 한 api-refactor 세션 보여줘" |
 | `recall-context` | 토픽 검색: 세션 간에서 어디서 그 얘기 했었는지 찾아냅니다 — 현재 세션의 compact 이전까지 포함해서. | "ACDC 네이밍 어디서 결정했지" |
-| `collaborate` | 실행 중인 CLI 세션을 찾고 상대를 한 번 확인한 뒤, 각 대화의 맥락을 유지하며 질문과 검토 의견을 교환합니다. | "이 설계 코덱스랑 같이 검토해줘" |
+| `collaborate` | 실행 중인 CLI 세션을 찾아 한 번 확인한 뒤, Claude Code와 Codex 세션 여럿이 한 방에서 각 대화의 맥락을 유지하며 토론합니다. | "이 설계 코덱스랑 다른 클로드랑 같이 검토해줘" |
 
 에이전트당 6개 스킬이며 각 플러그인은 독립적으로 설치할 수 있습니다.
 
@@ -23,7 +23,7 @@ ACDC는 로컬 Claude Code와 Codex 세션 저장소를 읽어서, 필요한 곳
 
 업데이트된 플러그인을 설치하고 평소처럼 `claude`와 `codex`를 실행합니다. 한쪽에 협업을 요청하면 연결할 세션만 확인하며, 같은 상대와의 후속 대화에는 다시 묻지 않습니다. UUID 복사, Python 실행기, 포트 설정, Claude 채널 플래그는 기본 흐름에 필요하지 않습니다. 최초 플러그인 및 도구 신뢰 절차는 적용됩니다.
 
-Linux의 Claude Code 2.1.314와 Codex 0.166.0에서 검증하였습니다. macOS에서도 Claude Code 2.1.317과 Codex 0.166.0의 연결을 검증하였으며, Orca처럼 `--no-daemon`으로 실행한 Codex도 포함합니다. 발견과 대기에는 모델을 호출하지 않으며, ACDC는 영구 메시지 DB를 만들지 않습니다. 자세한 수신 방식과 지원 범위는 [연결 안내](RELAY.md)를 참조하십시오. 데스크톱 지원은 아직 검증하지 않았습니다.
+Linux의 Claude Code 2.1.314와 Codex 0.166.0에서 검증하였습니다. macOS에서도 Claude Code 2.1.317과 Codex 0.166.0의 연결을 검증하였으며, Orca처럼 `--no-daemon`으로 실행한 Codex도 포함합니다. 네이티브 Windows와 WSL도 같은 런타임으로 동작합니다. Windows에서는 Codex 0.177.3으로 훅, MCP 서버, 브로커, Codex 데몬 연결을 종단 간 검증하였고, Claude 데스크톱 앱과 Codex Desktop이 실제로 한 방에서 메시지를 주고받는 것도 확인하였습니다. 발견과 대기에는 모델을 호출하지 않으며, ACDC는 영구 메시지 DB를 만들지 않습니다. 자세한 수신 방식과 지원 범위는 [연결 안내](RELAY.md)를 참조하십시오. macOS와 Linux의 데스크톱 앱은 아직 검증하지 않았습니다.
 
 ## 지식: OKF
 
@@ -129,7 +129,7 @@ history.jsonl                                          프롬프트 단위 로�
 
 ## 요구사항
 
-회상·인계에는 Python 3가 필요합니다. CLI 협업에는 Linux 또는 macOS, PATH의 `python3`(3.11 이상), 잠긴 MCP 의존성을 실행할 `uv`가 추가로 필요합니다. [지원 범위와 복구](RELAY.md)를 참조하십시오.
+회상·인계에는 Python 3가 필요합니다. CLI 협업에는 Linux, macOS, Windows 또는 WSL, PATH의 `python3` 또는 `python`(3.11 이상), 잠긴 MCP 의존성을 실행할 `uv`가 추가로 필요합니다. 네이티브 Windows의 Claude Code는 ACDC 훅을 Git Bash로 실행하므로 Git for Windows를 설치하십시오. [지원 범위와 복구](RELAY.md)를 참조하십시오.
 
 OKF 번들 검사기는 추가로 PATH에 [Node.js](https://nodejs.org)가 필요합니다. `okf_check.sh` 하나만 쓰며, 회상·인계 스킬은 필요하지 않습니다.
 

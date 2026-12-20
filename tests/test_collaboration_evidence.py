@@ -42,7 +42,10 @@ class EvidenceTests(unittest.TestCase):
             else self.home / "claude/projects/project" / f"{A}.jsonl"
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        path.write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+            encoding="utf-8",
+        )
         return path
 
     def codex_turn(self, trigger, text, event="request-1", session=A):
@@ -164,6 +167,23 @@ class EvidenceTests(unittest.TestCase):
         ]:
             result = self.module.recent_requests(agent, session)
             self.assertEqual(result, {"requests": [], "reason": reason})
+
+
+    def test_codex_thread_meta_is_this_threads_own_after_a_forked_parent(self):
+        self.transcript(
+            "codex",
+            [
+                {"type": "session_meta", "payload": {"id": B, "cwd": "/parent"}},
+                {"type": "event_msg", "payload": {"type": "task_started"}},
+                {"type": "session_meta", "payload": {"id": A, "cwd": "/own"}},
+            ],
+        )
+        self.assertEqual(self.module.codex_thread_meta(A)["cwd"], "/own")
+
+    def test_codex_thread_meta_is_none_without_a_readable_transcript(self):
+        self.assertIsNone(self.module.codex_thread_meta(A))
+        self.transcript("codex", [{"type": "session_meta", "payload": {"id": B}}])
+        self.assertIsNone(self.module.codex_thread_meta(A))
 
 
 if __name__ == "__main__":
