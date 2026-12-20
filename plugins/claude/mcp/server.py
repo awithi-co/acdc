@@ -19,6 +19,7 @@ from relay import Relay
 from session import (
     local_record,
     ensure_codex_discovery,
+    register_codex_thread,
     project_key,
     current_cwd,
     relay_root,
@@ -48,6 +49,12 @@ async def main():
             if meta is not None:
                 caller_id = getattr(meta, "threadId", None) or caller_id
         record = local_record(root, args.agent, caller_id)
+        if not record and args.agent == "codex" and caller_id:
+            try:
+                await register_codex_thread(caller_id)
+            except ValueError:
+                pass  # Reported below as an unregistered session.
+            record = local_record(root, args.agent, caller_id)
         if record:
             try:
                 return await relay.request(record["id"], {"op": "describe"}, timeout=1)
@@ -60,7 +67,7 @@ async def main():
             raise ValueError(
                 "This session is not registered yet. Enable and trust ACDC hooks, run /reload-plugins and send a prompt."
                 if args.agent == "claude"
-                else "This session is not registered yet; check that the shared Codex daemon is running and reload the plugin."
+                else "This Codex thread is not registered yet; send a prompt in it and retry. If it still fails, reload the plugin."
             )
         return broker["id"]
 

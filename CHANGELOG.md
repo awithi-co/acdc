@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Windows the runtime directory is `%USERPROFILE%\.acdc-relay` instead of `%LOCALAPPDATA%\acdc-relay`. Packaged apps, including Claude and Codex Desktop, each see a private copy of `%LOCALAPPDATA%`, so sessions started by different apps never found each other, and socket files there could be neither reached nor removed from another process.
+- Codex Desktop threads register themselves on their first ACDC tool call, because Desktop runs its own app-server instead of the shared daemon that discovery reads. Discovery also backs off to one probe every 30 seconds while no shared daemon runs.
 - The relay MCP server no longer exits at startup on Windows with `ModuleNotFoundError: No module named 'fcntl'`.
 - Child processes no longer inherit the MCP server's stdin. On Windows a `git` child blocked on the protocol pipe and hung `list_peers`.
 - On Windows the Codex CLI installed by npm is run through its Node entry point rather than its `.cmd` shim, so peer text never passes through `cmd.exe` parsing.

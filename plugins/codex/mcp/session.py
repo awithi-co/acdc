@@ -20,7 +20,7 @@ from platform_compat import (
     try_lock,
 )
 from relay import Relay, UUID, LINE_LIMIT, ensure_root
-from evidence import recent_requests
+from evidence import codex_thread_meta, recent_requests
 from native_codex import queue_codex, connect_daemon
 from lifecycle import (
     current_cwd,
@@ -55,6 +55,7 @@ INSTRUCTIONS = (
     "list_peers, confirm the target unless the user named it, connect_peer. Stop with "
     "disconnect_peer."
 )
+DISCOVERY_RETRY_LIMIT = 30
 INTERNAL_FIELDS = {"pid", "owner_pid", "runtime_id", "protocol_version", "request_origin"}
 
 
@@ -434,6 +435,22 @@ def eligible_codex_thread(info):
     )
 
 
+async def register_codex_thread(thread_id):
+    """Register a thread that discovery cannot see because no shared daemon reports it.
+
+    Codex Desktop runs a private app-server over stdio, so its threads appear only
+    once they use ACDC. The broker lives as long as this MCP server.
+    """
+    meta = codex_thread_meta(thread_id)
+    if meta is None or isinstance(meta.get("source"), dict):
+        return  # Unreadable, or a subagent, which discovery would not list either.
+    await hook(
+        "start",
+        "codex",
+        {"session_id": thread_id, "cwd": meta.get("cwd"), "controller_pid": os.getpid()},
+    )
+
+
 async def ensure_codex_discovery():
     await ensure_discovery(owner_pid("codex"), SCRIPT)
 
@@ -493,10 +510,12 @@ async def discover_codex_sessions(owner):
         def running():
             return alive(owner) and not stop.exists()
 
+        retry = 1
         try:
             while running():
                 try:
                     async with connect_daemon() as connection:
+                        retry = 1
                         idle = 0
                         while running() and idle < 5:
                             await synchronize_codex_sessions(
@@ -514,7 +533,9 @@ async def discover_codex_sessions(owner):
                     TimeoutError,
                     WebSocketException,
                 ):
-                    await asyncio.sleep(1)
+                    # Codex Desktop never starts the shared daemon; do not probe it every second.
+                    await asyncio.sleep(retry)
+                    retry = min(retry * 2, DISCOVERY_RETRY_LIMIT)
         finally:
             for tid in registered:
                 await hook("end", "codex", {"session_id": tid}, owner=owner)
