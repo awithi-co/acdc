@@ -342,21 +342,24 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_discovery_backs_off_while_no_shared_daemon_runs(self):
+    async def discover_with_fake_clock(self, socket_present, until=70):
+        """Run discovery for `until` simulated seconds; return when the daemon was probed."""
         owner = os.getpid()
-        delays = []
+        clock, probes = [0.0], []
         stop = self.module.discovery_stop_path(self.root, owner)
 
         @contextlib.asynccontextmanager
         async def no_daemon():
+            probes.append(clock[0])
             raise ValueError("No running shared Codex daemon")
             yield
 
         async def sleep(delay):
-            delays.append(delay)
-            if len(delays) == 7:
+            clock[0] += delay
+            if clock[0] >= until:
                 stop.touch()
 
+        loop = asyncio.get_running_loop()
         # The loop imports websockets lazily; CI runs without it installed.
         exceptions = types.ModuleType("websockets.exceptions")
         exceptions.WebSocketException = type("WebSocketException", (Exception,), {})
@@ -364,10 +367,21 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(sys.modules, {"websockets": types.ModuleType("websockets"), "websockets.exceptions": exceptions}),
             patch.dict(os.environ, {"ACDC_RELAY_DIR": str(self.root)}),
             patch.object(self.module, "connect_daemon", no_daemon),
+            patch.object(self.module, "daemon_socket_present", lambda: socket_present),
+            patch.object(self.module, "embedded_cli", lambda pid: False),
+            patch.object(self.module.EmbeddedThreads, "loaded", lambda self: None),
             patch.object(self.module.asyncio, "sleep", sleep),
+            patch.object(loop, "time", lambda: clock[0]),
         ):
             await self.module.discover_codex_sessions(owner)
-        self.assertEqual(delays, [1, 2, 4, 8, 16, 30, 30])
+        return probes
+
+    async def test_discovery_backs_off_while_a_daemon_socket_has_no_daemon(self):
+        # Codex Desktop leaves the socket file but never runs the shared daemon.
+        self.assertEqual(await self.discover_with_fake_clock(True), [0, 2, 4, 8, 16, 32, 62])
+
+    async def test_discovery_never_probes_without_a_daemon_socket(self):
+        self.assertEqual(await self.discover_with_fake_clock(False), [])
 
     async def test_failed_thread_poll_keeps_the_session_and_its_pair(self):
         await self.a.connect(self.b.id)

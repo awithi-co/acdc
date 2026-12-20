@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Rooms: any number of Claude Code and Codex sessions, including two of the same kind, discuss in one room. A room is one append-only log in the runtime directory, so every member reads every message in the same order and membership cannot disagree with the log. `connect_peer` invites one session at a time; `send_message(to=[...])` names who should answer, and only they are woken; `read_room` pages through the history for members that join late.
 - Agents cannot wake each other indefinitely: a run of agent posts wakes members for at most 20 posts until a user speaks in the posting session.
+- Collaboration with Codex launched with `--no-daemon`, as terminal hosts such as Orca do. Without the shared daemon, discovery follows the session rollouts the CLI holds open (Linux `/proc`, macOS libproc), with the session name from Codex's session index (renames included) and the first prompt as preview. A new session appears after its first prompt; a resumed one appears at once.
 - CLI collaboration on native Windows and WSL. Every operating-system difference sits in one module, `mcp/platform_compat.py`: file locks (`fcntl` or `msvcrt`), process liveness, parent and command line (`/proc`, `ps` or Win32), detached helpers, termination signals, the private runtime directory and Unix sockets. Windows keeps the same transport, AF_UNIX socket files, reached through Winsock because CPython does not expose that family there.
 - On Windows the runtime directory is created with an owner-only ACL, and an existing one is accepted only if its owner and ACL admit no other user. Mode bits do not describe Windows access, and the profile's inherited ACL may grant other accounts (for example sandbox users) access.
 - The owning CLI is also recognized when it runs as `node` with the Claude Code or Codex npm entry script, or as a platform-suffixed Codex binary.
@@ -23,12 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The relay protocol is now version 3; sessions on an older version are rejected with update guidance. A two-session collaboration works as before, as a room with two members.
+- The Codex daemon is probed only while its socket exists, instead of launching `codex` every second while it is missing; a stale socket is re-probed with backoff up to 30 seconds, and a `--no-daemon` CLI is never probed. Ten CLIs without a daemon went from about 9.7 `codex` launches per second and 8–10% of a CPU core to none and about 1.5%, mostly startup.
+- On macOS, process liveness and open files are read through libproc instead of spawning `ps`.
 - Claude no longer keeps received messages in broker memory; the room's log holds them, so a watcher that dies leaves them unread.
 
 ### Fixed
 
 - On Windows the runtime directory is `%USERPROFILE%\.acdc-relay` instead of `%LOCALAPPDATA%\acdc-relay`. Packaged apps, including Claude and Codex Desktop, each see a private copy of `%LOCALAPPDATA%`, so sessions started by different apps never found each other, and socket files there could be neither reached nor removed from another process.
-- Codex Desktop threads register themselves on their first ACDC tool call, because Desktop runs its own app-server instead of the shared daemon that discovery reads. Discovery also backs off to one probe every 30 seconds while no shared daemon runs.
+- Codex Desktop threads register themselves on their first ACDC tool call, because Desktop runs its own app-server instead of the shared daemon that discovery reads.
+- A message for a Codex CLI that has just closed is not queued, so it no longer runs when the session is later resumed; the sender sees the recipient as unreachable.
 - The relay MCP server no longer exits at startup on Windows with `ModuleNotFoundError: No module named 'fcntl'`.
 - Child processes no longer inherit the MCP server's stdin. On Windows a `git` child blocked on the protocol pipe and hung `list_peers`.
 - On Windows the Codex CLI installed by npm is run through its Node entry point rather than its `.cmd` shim, so peer text never passes through `cmd.exe` parsing.

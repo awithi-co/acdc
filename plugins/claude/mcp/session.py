@@ -22,7 +22,13 @@ from platform_compat import (
 )
 from relay import Relay, UUID, LINE_LIMIT, ensure_root
 from evidence import codex_thread_meta, recent_requests
-from native_codex import queue_codex, connect_daemon
+from native_codex import (
+    EmbeddedThreads,
+    connect_daemon,
+    daemon_socket_present,
+    embedded_cli,
+    queue_codex,
+)
 from lifecycle import (
     current_cwd,
     project_key,
@@ -75,6 +81,7 @@ INSTRUCTIONS = (
     "them, connect_peer once per session. Leave with disconnect_peer."
 )
 DISCOVERY_RETRY_LIMIT = 30
+EMBEDDED_SCAN_SECONDS = 2
 INTERNAL_FIELDS = {"pid", "owner_pid", "runtime_id", "protocol_version"}
 
 
@@ -127,8 +134,9 @@ def local_record(root, agent, thread_id=None):
 
 
 class SessionRelay(Relay):
-    def __init__(self, root, agent, cwd, session_id, owner):
+    def __init__(self, root, agent, cwd, session_id, owner, embedded=False):
         super().__init__(root)
+        self.embedded = embedded
         self.agent = agent
         self.cwd = str(Path(cwd).resolve())
         self.thread_id = session_id
@@ -304,6 +312,11 @@ class SessionRelay(Relay):
         if room is None or room != self.room:
             raise ValueError("Recipient is not in this room")
         if self.agent == "codex":
+            # A queued message for a closed CLI would run when the thread is next resumed.
+            if not alive(self.owner) or (
+                self.embedded and not EmbeddedThreads(self.owner).holds(self.thread_id)
+            ):
+                raise ValueError("Recipient session has closed; nothing was sent")
             more = True
             while more:
                 text, more = self.collect()
@@ -464,7 +477,12 @@ class SessionRelay(Relay):
 async def broker(data, agent):
     root = relay_root()
     relay = SessionRelay(
-        root, agent, data["cwd"], data["session_id"], data["owner_pid"]
+        root,
+        agent,
+        data["cwd"],
+        data["session_id"],
+        data["owner_pid"],
+        embedded=bool(data.get("embedded")),
     )
     await relay.start()
     path = record_path(root, agent, relay.thread_id, relay.owner)
@@ -518,6 +536,8 @@ async def start_broker(client, root, agent, session_id, owner, data):
         }
         if data.get("controller_pid"):
             payload["controller_pid"] = data["controller_pid"]
+        if data.get("embedded"):
+            payload["embedded"] = True
         previous = (read_record(path) or {}).get("id")
         process = spawn_detached(
             [
@@ -643,38 +663,100 @@ async def synchronize_codex_sessions(rpc, client, root, owner, registered):
     registered.intersection_update(live)
 
 
+async def synchronize_embedded_sessions(threads, loaded, client, root, owner, registered):
+    """Mirror the threads an embedded (--no-daemon) CLI holds open, and their names."""
+    live = {tid for tid, info in loaded.items() if eligible_codex_thread(info)}
+    for tid in live:
+        path = record_path(root, "codex", tid, owner)
+        info = loaded[tid]
+        try:
+            if tid not in registered or not alive((read_record(path) or {}).get("pid")):
+                await hook(
+                    "start",
+                    "codex",
+                    {
+                        "session_id": tid,
+                        "cwd": info["cwd"],
+                        "controller_pid": os.getpid(),
+                        "embedded": True,
+                    },
+                    owner=owner,
+                )
+                registered.add(tid)
+                threads.sent.pop(tid, None)
+            metadata = threads.metadata(info)
+            peer = read_record(path)
+            if peer and threads.sent.get(tid) != metadata:
+                await client.request(
+                    peer["id"], {"op": "thread_metadata", "thread": metadata}
+                )
+                threads.sent[tid] = metadata
+        except (OSError, ConnectionError, ValueError, KeyError, TimeoutError):
+            continue  # Retry on the next scan.
+    for tid in registered - live:
+        await hook("end", "codex", {"session_id": tid}, owner=owner)
+        threads.sent.pop(tid, None)
+    registered.intersection_update(live)
+
+
 async def discover_codex_sessions(owner):
-    """Register loaded Codex threads; an unloaded thread or exited CLI retires its broker."""
-    from websockets.exceptions import WebSocketException
+    """Register a Codex CLI's loaded threads; an unloaded thread or exited CLI retires its broker.
+
+    A CLI on the shared daemon is followed through it. An embedded CLI (--no-daemon, or
+    while no daemon is reachable) loads threads in-process, so its open rollouts are
+    followed instead. The daemon is probed only while its socket exists, with backoff
+    if that socket is stale.
+    """
+    try:
+        from websockets.exceptions import WebSocketException
+    except ImportError:  # Following open rollouts needs no daemon client.
+        WebSocketException = ImportError
 
     root = relay_root()
     ensure_root(root)
     record = root / f"codex-{owner}.discovery.json"
+    loop = asyncio.get_running_loop()
     on_termination(asyncio.current_task().cancel)
     with (root / f"codex-{owner}.discovery.lock").open("a") as lock:
         if not try_lock(lock):
             return
         # Record this PID, which is the one to stop on upgrade; see ensure_discovery.
         write_record(record, {"pid": os.getpid(), "runtime_id": RUNTIME_ID})
-        registered = set()
+        via_daemon, via_files = set(), set()
         client = Relay(root)
+        threads = EmbeddedThreads(owner)
+        embedded = embedded_cli(owner)
         stop = discovery_stop_path(root, owner)
 
         def running():
             return alive(owner) and not stop.exists()
 
-        retry = 1
+        retry, next_daemon_check = 1, 0.0
         try:
             while running():
+                daemon_listed = not embedded and daemon_socket_present()
+                if not daemon_listed:
+                    retry, next_daemon_check = 1, 0.0  # Probe as soon as one appears.
+                if not daemon_listed or loop.time() < next_daemon_check:
+                    loaded = threads.loaded()
+                    if loaded is not None:  # An unreadable snapshot keeps registrations.
+                        await synchronize_embedded_sessions(
+                            threads, loaded, client, root, owner, via_files
+                        )
+                    await asyncio.sleep(EMBEDDED_SCAN_SECONDS)
+                    continue
                 try:
                     async with connect_daemon() as connection:
-                        retry = 1
-                        idle = 0
+                        # The daemon serves this CLI's threads; it alone is followed now.
+                        await synchronize_embedded_sessions(
+                            threads, {}, client, root, owner, via_files
+                        )
+                        retry, idle = 1, 0
                         while running() and idle < 5:
                             await synchronize_codex_sessions(
-                                connection.rpc, client, root, owner, registered
+                                connection.rpc, client, root, owner, via_daemon
                             )
-                            idle = 0 if registered else idle + 1
+                            idle = 0 if via_daemon else idle + 1
                             await asyncio.sleep(1)
                         if idle >= 5:
                             return
@@ -686,11 +768,13 @@ async def discover_codex_sessions(owner):
                     TimeoutError,
                     WebSocketException,
                 ):
-                    # Codex Desktop never starts the shared daemon; do not probe it every second.
-                    await asyncio.sleep(retry)
+                    # A socket without a live daemon (Codex Desktop never starts one):
+                    # probing spawns a process, so back off; meanwhile an embedded
+                    # CLI's own open rollouts are followed.
+                    next_daemon_check = loop.time() + retry
                     retry = min(retry * 2, DISCOVERY_RETRY_LIMIT)
         finally:
-            for tid in registered:
+            for tid in via_daemon | via_files:
                 await hook("end", "codex", {"session_id": tid}, owner=owner)
             if (read_record(record) or {}).get("pid") == os.getpid():
                 remove_file(record)
