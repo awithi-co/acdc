@@ -6,6 +6,7 @@
 
 import argparse
 import asyncio
+from contextlib import suppress
 import json
 import os
 
@@ -16,7 +17,7 @@ from mcp.server.stdio import stdio_server
 from platform_compat import on_termination
 from lifecycle import record_interpreter
 from version import VERSION
-from relay import Relay
+from relay import Relay, ensure_root
 from session import (
     local_record,
     ensure_codex_discovery,
@@ -40,10 +41,12 @@ async def main():
     server = Server("acdc-relay")
     discover = args.agent == "codex" and os.environ.get("PLUGIN_ROOT")
     if discover:
-        await ensure_codex_discovery()
+        with suppress(OSError, ValueError):  # Each tool call retries and reports it.
+            await ensure_codex_discovery()
     relay = Relay(root)
 
     async def own_broker():
+        ensure_root(root)
         if discover:
             await ensure_codex_discovery()
         caller_id = thread_id
@@ -138,7 +141,8 @@ async def main():
 
     @server.list_tools()
     async def list_tools():
-        await own_broker()
+        with suppress(OSError, ValueError):  # Reported by the tools themselves.
+            await own_broker()
         return tools
 
     @server.call_tool()

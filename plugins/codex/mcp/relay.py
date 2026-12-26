@@ -17,7 +17,11 @@ def ensure_root(root):
     root = Path(root)
     make_private_dir(root)
     if not is_private_dir(root):
-        raise ValueError("Relay directory must be private and owned by this user")
+        raise ValueError(
+            f"{root} would hold session messages, but it is a link or other accounts have "
+            "access to it. Remove their access, or set ACDC_RELAY_DIR to a directory that does "
+            "not exist yet: ACDC creates it with access for you only."
+        )
 
 
 class Relay:

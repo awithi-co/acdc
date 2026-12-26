@@ -32,5 +32,7 @@ for name in python3 python; do
             exec "$dir/$name" "$CLAUDE_PLUGIN_ROOT/mcp/hook.py" "$action" --agent claude
     done
 done
-echo "ACDC: Python 3.11+ is required on PATH (a Microsoft Store alias is not used); install it and reopen this session." >&2
+reason="ACDC: Python 3.11+ is required on PATH (a Microsoft Store alias is not used); install it and reopen this session."
+echo "$reason" >&2
+[ "$action" = start ] && echo "{\"systemMessage\": \"$reason\"}" # As in hook.py.
 exit 0

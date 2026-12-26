@@ -12,6 +12,19 @@ WINDOWS = sys.platform == "win32"
 SOCKET_TMP = "/tmp" if sys.platform == "darwin" else None
 
 
+def share_directory(path):
+    """Create the directory and let other accounts read it."""
+    path.mkdir()
+    if WINDOWS:
+        subprocess.run(
+            ["icacls", str(path), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        path.chmod(0o755)
+
+
 def cleanup_temporary(temp):
     """Remove a TemporaryDirectory once helpers using it as their working
     directory have exited; Windows refuses to remove it before then."""
