@@ -1,7 +1,7 @@
 """Private runtime registry, process liveness and helper replacement."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
 import json
 import os
@@ -15,6 +15,7 @@ from platform_compat import (
     default_runtime_dir,
     parent_and_name,
     process_alive as alive,
+    remove_file,
     replace_file,
     spawn_detached,
     try_lock,
@@ -117,6 +118,51 @@ def write_record(path, value):
     temporary.write_text(json.dumps(value))
     temporary.chmod(0o600)
     replace_file(temporary, path)
+
+
+def plugin_data(name):
+    """A file that hooks/run.sh reads before starting Python; None outside Claude Code plugins."""
+    root = os.environ.get("CLAUDE_PLUGIN_DATA")
+    return Path(root) / name if root else None
+
+
+def record_interpreter():
+    """Let hooks run this interpreter instead of whatever python3 is on PATH.
+
+    The base interpreter outlives uv's cached environment, and hooks need only the
+    standard library. A Windows app execution alias is left out; see hooks/run.sh.
+    """
+    path = plugin_data("python")
+    interpreter = getattr(sys, "_base_executable", None) or sys.executable
+    if path is None or "windowsapps" in interpreter.lower():
+        return
+    with suppress(OSError):  # Hooks then search PATH.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(interpreter + "\n", encoding="utf-8", newline="\n")
+        replace_file(temporary, path)
+
+
+def request_rearm(owner):
+    """After a delivery, have this CLI's next tool completion or turn end watch again."""
+    path = plugin_data(f"rearm-{owner}")
+    if path:
+        with suppress(OSError):  # The next prompt watches again without it.
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+
+def take_rearm(owner):
+    """Remove this CLI's marker, and those of exited CLIs, before trying to watch.
+
+    Removing it first means a watch that fails is retried at the next prompt rather
+    than at every tool completion.
+    """
+    pattern = plugin_data("rearm-*")
+    for path in pattern.parent.glob(pattern.name) if pattern else ():
+        marked = path.name.removeprefix("rearm-")
+        if marked == str(owner) or not (marked.isdigit() and alive(int(marked))):
+            remove_file(path)
 
 
 @asynccontextmanager

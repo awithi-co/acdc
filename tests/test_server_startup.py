@@ -23,12 +23,17 @@ class ServerStartupTests(unittest.TestCase):
                     a.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGINS / agent))
                     for a in relay["args"]
                 ]
+                data = Path(temp) / "data"
                 server = subprocess.Popen(
                     [shutil.which(relay["command"]), *args],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    env={**os.environ, "ACDC_RELAY_DIR": str(Path(temp) / "relay")},
+                    env={
+                        **os.environ,
+                        "ACDC_RELAY_DIR": str(Path(temp) / "relay"),
+                        "CLAUDE_PLUGIN_DATA": str(data),
+                    },
                 )
                 # A hung server must fail the test, not block readline forever.
                 watchdog = threading.Timer(180, server.kill)
@@ -54,6 +59,12 @@ class ServerStartupTests(unittest.TestCase):
                     server.stdout.close()
                     server.stderr.close()
                 self.assertNotIn("Traceback", stderr)
+                self.assertEqual((data / "python").exists(), agent == "claude")
+                if agent == "claude":
+                    # Hooks run this interpreter directly, outside uv's environment.
+                    recorded = (data / "python").read_text(encoding="utf-8").strip()
+                    code = "import sys; sys.exit(sys.version_info < (3, 11))"
+                    self.assertEqual(subprocess.run([recorded, "-c", code]).returncode, 0)
 
     def send(self, server, message):
         server.stdin.write(json.dumps(message).encode() + b"\n")

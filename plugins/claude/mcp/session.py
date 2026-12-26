@@ -19,6 +19,7 @@ from platform_compat import (
     spawn_detached,
     start_unix_server,
     try_lock,
+    unlock,
 )
 from relay import Relay, UUID, LINE_LIMIT, ensure_root
 from evidence import codex_thread_meta, recent_requests
@@ -42,6 +43,8 @@ from lifecycle import (
     exclusive_lock,
     ensure_discovery,
     discovery_stop_path,
+    request_rearm,
+    take_rearm,
 )
 from room import (
     ROOM_LOCK,
@@ -567,8 +570,10 @@ async def hook(action, agent, data, owner=None):
     session_id = data.get("session_id") or os.environ.get("CODEX_THREAD_ID")
     if not isinstance(session_id, str) or not UUID.fullmatch(session_id):
         return 0
-    ensure_root(root)
     owner = owner if owner is not None else owner_pid(agent)
+    if action == "watch":
+        take_rearm(owner)
+    ensure_root(root)
     if owner is None:
         return 0
     client = Relay(root)
@@ -594,8 +599,11 @@ async def hook(action, agent, data, owner=None):
                 )
             except (ConnectionError, ValueError):
                 return 0
-            print(batch, file=sys.stderr, flush=True)
-            return 2
+            # Released before the marker appears, so the watcher it starts can lock.
+            unlock(lock)
+        request_rearm(owner)
+        print(batch, file=sys.stderr, flush=True)
+        return 2
     return 0
 
 

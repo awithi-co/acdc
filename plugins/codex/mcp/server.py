@@ -14,6 +14,7 @@ from mcp.server import Server
 from mcp.server.models import InitializationOptions
 from mcp.server.stdio import stdio_server
 from platform_compat import on_termination
+from lifecycle import record_interpreter
 from version import VERSION
 from relay import Relay
 from session import (
@@ -33,6 +34,8 @@ async def main():
     parser.add_argument("--agent", required=True, choices=["claude", "codex"])
     args = parser.parse_args()
     root = relay_root()
+    if args.agent == "claude":
+        record_interpreter()
     thread_id = os.environ.get("CODEX_THREAD_ID") if args.agent == "codex" else None
     server = Server("acdc-relay")
     discover = args.agent == "codex" and os.environ.get("PLUGIN_ROOT")
