@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.8.1 — 2026-12-27
+
+### Fixed
+
+- Claude Code hooks no longer start Python on every tool completion and turn end. Those events now start it only after a delivered message, to wait for the next one; the check itself is done by the shell without a new process. Before, each event launched Python twice, once only to test that it runs.
+- On Windows hooks never run Python through an app execution alias (`WindowsApps`). Each launch of one could make Windows check the Python package for updates, and hooks did so on every tool call. Hooks use the interpreter uv chose for the MCP server, recorded when the server starts, and otherwise search PATH without the aliases.
+
+### Changed
+
+- A watcher that expired or was killed is replaced at the next prompt rather than at the next tool completion.
+- If a Microsoft Store alias is the only Python on the machine, collaboration hooks report the missing prerequisite instead of using it.
+
 ## 0.8.0 — 2026-12-21
 
 ### Upgrading
