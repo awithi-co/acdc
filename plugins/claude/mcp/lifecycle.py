@@ -97,6 +97,23 @@ def owner_pid(agent):
     return None
 
 
+def waits_for_hooks(owner):
+    """True for a Claude CLI that runs one prompt and exits (claude -p "...").
+
+    It runs asyncRewake hooks in the foreground, as there is no later turn to wake, so
+    a watcher would hold the prompt until it expires. With streaming input it does not.
+    """
+    args = command_line(owner).replace("\0", " ").replace("=", " ").split()
+    if ("--input-format", "stream-json") in zip(args, args[1:]):
+        return False
+    # The CLI names itself cli or sdk-cli (also when only its output is piped), unless
+    # it inherited the name of a host that started it, such as claude-desktop.
+    entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+    if entrypoint in ("cli", "sdk-cli"):
+        return entrypoint == "sdk-cli"
+    return "-p" in args or "--print" in args
+
+
 def record_path(root, agent, session_id, owner):
     return Path(root) / f"{agent}-{session_id}-{owner}.json"
 

@@ -36,8 +36,10 @@ def default_runtime_dir():
     if WINDOWS:
         # Not under AppData: packaged apps such as Claude and Codex Desktop each get a
         # private copy of it, so their sessions would never meet. The profile is shared
-        # and far shorter than TEMP.
-        return Path.home() / ".acdc-relay"
+        # and far shorter than TEMP. Not directly in the profile either: Codex's sandbox
+        # setup gives its accounts read access to each entry there, again on every launch.
+        # That grant is inherited, and a private directory one level down takes no part.
+        return Path.home() / ".acdc-relay" / "run"
     # macOS's per-user TMPDIR alone is ~50 bytes, and a fixed /tmp also keeps
     # processes launched without TMPDIR in the same place.
     base = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
@@ -50,12 +52,11 @@ def make_private_dir(path):
     if not WINDOWS:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         return
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        path.mkdir(parents=True)
+        _win_mkdir_private(path)
     except FileExistsError:
-        return
-    # mkdir's mode is ignored on Windows; replace the inherited ACL instead.
-    _win_restrict_to_owner(path)
+        pass
 
 
 def is_private_dir(path):
@@ -465,7 +466,6 @@ if WINDOWS:
     _SE_FILE_OBJECT = 1
     _OWNER_SECURITY_INFORMATION = 0x1
     _DACL_SECURITY_INFORMATION = 0x4
-    _PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
     _TOKEN_QUERY = 0x8
     _TOKEN_USER = 1
     _ACCESS_ALLOWED_ACE_TYPE = 0
@@ -475,6 +475,15 @@ if WINDOWS:
     _TRUSTED_SIDS = ("S-1-5-18", "S-1-5-32-544")
     # OWNER RIGHTS is whoever owns the object, which is checked separately.
     _OWNER_RIGHTS_SID = "S-1-3-4"
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    _kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_SecurityAttributes)]
 
     class _AceHeader(ctypes.Structure):
         _fields_ = [
@@ -500,18 +509,9 @@ if WINDOWS:
         ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
     ]
-    _advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
-    _advapi32.SetNamedSecurityInfoW.argtypes = [
-        wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD,
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-    ]
     _advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
     _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
-    ]
-    _advapi32.GetSecurityDescriptorDacl.argtypes = [
-        ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
-        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL),
     ]
     _advapi32.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_int]
     _advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
@@ -588,8 +588,13 @@ if WINDOWS:
         finally:
             _kernel32.LocalFree(descriptor)
 
-    def _win_restrict_to_owner(path):
-        """Replace the inherited ACL with full access for this user, SYSTEM and Administrators."""
+    def _win_mkdir_private(path):
+        """Create the directory with full access for this user, SYSTEM and Administrators only.
+
+        The ACL inherits nothing and is there from the start, so no other process sees the
+        directory while it is still open to others. mkdir's mode does not do this on every
+        supported Python.
+        """
         sddl = f"D:P(A;OICI;FA;;;{_current_user_sid()})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
         descriptor = ctypes.c_void_p()
         if not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -597,19 +602,9 @@ if WINDOWS:
         ):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            present, defaulted = wintypes.BOOL(), wintypes.BOOL()
-            dacl = ctypes.c_void_p()
-            if not _advapi32.GetSecurityDescriptorDacl(
-                descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
-            ):
+            attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+            if not _kernel32.CreateDirectoryW(str(path), ctypes.byref(attributes)):
                 raise ctypes.WinError(ctypes.get_last_error())
-            status = _advapi32.SetNamedSecurityInfoW(
-                str(path), _SE_FILE_OBJECT,
-                _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
-                None, None, dacl, None,
-            )
-            if status:
-                raise ctypes.WinError(status)
         finally:
             _kernel32.LocalFree(descriptor)
 

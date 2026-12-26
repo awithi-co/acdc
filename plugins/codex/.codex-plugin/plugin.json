@@ -1,6 +1,6 @@
 {
   "name": "acdc",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Collaborate with open Claude Code and Codex CLI sessions, recall prior conversations, and resume work across agents.",
   "author": {
     "name": "awithi-co",

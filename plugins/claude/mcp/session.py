@@ -45,6 +45,7 @@ from lifecycle import (
     discovery_stop_path,
     request_rearm,
     take_rearm,
+    waits_for_hooks,
 )
 from room import (
     ROOM_LOCK,
@@ -588,7 +589,7 @@ async def hook(action, agent, data, owner=None):
             await client.request(record["id"], {"op": "shutdown"}, timeout=2)
         except (ConnectionError, ValueError):
             pass
-    elif action == "watch" and agent == "claude":
+    elif action == "watch" and agent == "claude" and not waits_for_hooks(owner):
         # Overlapping event hooks must not all consume this session's messages.
         with (root / f"{agent}-{session_id}-{owner}.watch.lock").open("a") as lock:
             if not try_lock(lock):

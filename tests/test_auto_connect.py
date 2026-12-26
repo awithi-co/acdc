@@ -39,11 +39,12 @@ class HookPackagingTests(unittest.TestCase):
                 patch.object(module.sys, "argv", ["hook.py", "start"]),
                 patch.object(module.shutil, "which", return_value=uv),
                 patch.object(module.runpy, "run_path") as runtime,
-                contextlib.redirect_stderr(io.StringIO()) as output,
+                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.redirect_stdout(io.StringIO()) as output,
             ):
                 self.assertEqual(module.main(), 0)
                 runtime.assert_not_called()
-                self.assertIn("ACDC:", output.getvalue())
+                self.assertIn("ACDC:", json.loads(output.getvalue())["systemMessage"])
 
     def test_missing_python_reports_prerequisite_without_hook_exit_127(self):
         shell = posix_shell("sh")
@@ -69,6 +70,11 @@ class HookPackagingTests(unittest.TestCase):
                             result.returncode, 0, (agent, event, result.stderr)
                         )
                         self.assertIn("Python 3.11+", result.stderr)
+                        if "action=start" in hook["command"]:
+                            message = json.loads(result.stdout)["systemMessage"]
+                            self.assertIn("Python 3.11+", message)
+                        else:
+                            self.assertEqual(result.stdout, "")
 
 
 def posts(delivery):
@@ -101,6 +107,10 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
         spec = importlib.util.spec_from_file_location("acdc_session", SOURCE)
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
+        # The suite may itself run under a CLI; here the test process stands in for one.
+        interactive = patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"})
+        interactive.start()
+        self.addCleanup(interactive.stop)
         self.temp = tempfile.TemporaryDirectory(dir=SOCKET_TMP)
         self.addCleanup(cleanup_temporary, self.temp)
         self.root = Path(self.temp.name) / "s"

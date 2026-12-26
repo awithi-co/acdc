@@ -1,6 +1,7 @@
 """The operating-system layer behaves the same on Linux, macOS and Windows."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import uuid
 
 from process_support import SOCKET_TMP, WINDOWS
@@ -74,6 +76,41 @@ class RuntimeDirectoryTests(unittest.TestCase):
             private = shared / "relay"
             compat.make_private_dir(private)
             self.assertTrue(compat.is_private_dir(private))
+
+    @unittest.skipUnless(WINDOWS, "Codex's sandbox accounts exist only on Windows")
+    def test_access_granted_on_the_profile_entries_does_not_reach_the_runtime_directory(self):
+        # As Codex's sandbox setup does to each entry of the profile on every launch.
+        def grant(entry):
+            subprocess.run(
+                ["icacls", str(entry), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"],
+                check=True,
+                capture_output=True,
+            )
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            compat.Path, "home", return_value=Path(temp)
+        ):
+            runtime = compat.default_runtime_dir()
+            entry = Path(temp) / runtime.relative_to(temp).parts[0]
+            entry.mkdir()
+            grant(entry)  # Left by an earlier version's directory.
+            compat.make_private_dir(runtime)
+            self.assertTrue(compat.is_private_dir(runtime))
+            (runtime / "room.jsonl").touch()
+            grant(entry)
+            self.assertFalse(compat.is_private_dir(entry))
+            self.assertTrue(compat.is_private_dir(runtime))
+            self.assertTrue(compat.is_private_dir(runtime / "room.jsonl"))
+
+    def test_concurrent_creators_never_see_an_open_directory(self):
+        # SessionStart runs two hooks at once.
+        with tempfile.TemporaryDirectory() as temp, ThreadPoolExecutor(8) as pool:
+            def create(path):
+                compat.make_private_dir(path)
+                return compat.is_private_dir(path)
+
+            paths = [Path(temp) / str(n) for n in range(25) for _ in range(8)]
+            self.assertTrue(all(pool.map(create, paths)))
 
     @unittest.skipIf(WINDOWS, "Windows privacy comes from ACLs, not mode bits")
     def test_group_readable_directory_is_not_private(self):
