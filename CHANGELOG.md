@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.8.2 — 2026-12-27
+
+### Upgrading
+
+- On Windows the runtime directory moved, so sessions on an earlier version and on this one do not see each other. Update both plugins and start new sessions. The files directly in `%USERPROFILE%\.acdc-relay` are no longer used and can be deleted once older sessions are closed.
+
+### Fixed
+
+- On Windows with Codex's sandbox enabled, sessions register again. The runtime directory is now `%USERPROFILE%\.acdc-relay\run`. Codex's sandbox setup gives its accounts read access to each entry directly in the profile, again on every launch, so ACDC's check for a private directory refused the old location: every Claude Code hook failed without a visible error, and the MCP server of new Codex sessions exited at startup. The check is unchanged; the new directory takes no part in access granted above it.
+- On Windows the runtime directory is private from the moment it exists. The two SessionStart hooks run at once, and one could refuse the directory that the other was still restricting.
+- `claude -p "..."` no longer stops before its prompt. Claude Code runs `asyncRewake` hooks in the foreground for a single prompt, so it waited for the watcher. Such a session still registers and can use the tools, but starts no watcher.
+- A session that cannot collaborate says why: SessionStart shows the reason once, the other hooks stay quiet, and the ACDC tools return it. Missing prerequisites are shown the same way; before, they were written where Claude Code shows nothing.
+
 ## 0.8.1 — 2026-12-27
 
 ### Fixed
