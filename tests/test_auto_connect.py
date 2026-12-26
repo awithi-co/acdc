@@ -57,7 +57,10 @@ class HookPackagingTests(unittest.TestCase):
                     for hook in group["hooks"]:
                         result = subprocess.run(
                             [*(shell or ["/bin/sh"]), "-c", hook["command"]],
-                            env={"PATH": "/nonexistent"},
+                            env={
+                                "PATH": "/nonexistent",
+                                "CLAUDE_PLUGIN_ROOT": str(SOURCE.parents[1]),
+                            },
                             capture_output=True,
                             text=True,
                             timeout=2,
@@ -445,6 +448,37 @@ class AutoConnectTests(unittest.IsolatedAsyncioTestCase):
                         if not self.module.alive(record["pid"]):
                             break
                         await asyncio.sleep(0.02)
+
+    async def test_only_a_delivery_asks_the_next_event_to_watch_again(self):
+        owner = os.getpid()
+        marker = Path(self.temp.name) / "data" / f"rearm-{owner}"
+        data = {"session_id": self.b.thread_id, "cwd": "/b"}
+        path = self.module.record_path(self.root, "claude", self.b.thread_id, owner)
+        self.module.write_record(path, self.b.describe())
+
+        async def broker_running(*args):
+            pass
+
+        environment = {"ACDC_RELAY_DIR": str(self.root), "CLAUDE_PLUGIN_DATA": str(marker.parent)}
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(self.module, "start_broker", broker_running),
+            contextlib.redirect_stderr(io.StringIO()) as output,
+        ):
+            await self.a.connect(self.b.id)
+            for text in ("first", "second"):
+                watch = asyncio.create_task(self.module.hook("watch", "claude", data, owner=owner))
+                await asyncio.sleep(0.2)
+                self.assertFalse(marker.exists())  # Armed: later events have nothing to do.
+                await self.a.send(self.b.id, text)
+                self.assertEqual(await asyncio.wait_for(watch, 5), 2)
+                self.assertIn(text, output.getvalue())
+                self.assertTrue(marker.exists())
+            watch = asyncio.create_task(self.module.hook("watch", "claude", data, owner=owner))
+            await asyncio.sleep(0.2)
+            await self.b.close()
+            self.assertEqual(await asyncio.wait_for(watch, 5), 0)
+            self.assertFalse(marker.exists())
 
     @unittest.skipIf(WINDOWS, "Windows cannot remove a running process's working directory")
     async def test_hook_survives_removed_plugin_cache_launch_directory(self):
