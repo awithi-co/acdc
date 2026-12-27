@@ -6,6 +6,7 @@ default run passes and only `--strict` turns the S3 warning fatal — which is
 exactly the distinction these tests pin down.
 """
 
+import json
 import shutil
 import subprocess
 import tempfile
@@ -80,6 +81,30 @@ class OkfCheckTests(unittest.TestCase):
         graph = self.bundle / "okf-graph.html"
         self.assertTrue(graph.is_file())
         self.assertIn("okf-graph.html", result.stdout)
+
+    def test_links_after_crlf_fences_are_checked_and_graphed(self):
+        node = self.bundle / "decisions" / "vendor-the-validator.md"
+        for script in SCRIPTS:
+            for fence in ("~~~", "```"):
+                with self.subTest(plugin=script.parts[-5], fence=fence):
+                    lines = [
+                        "---", "type: Decision", "---",
+                        fence + "text", "[example](inside.md)", fence,
+                        "[real](after.md)", "[root](../index.md)",
+                    ]
+                    node.write_bytes("\r\n".join(lines).encode())
+                    result = self.run_check("--graph", script=script)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    check = self.run_check("--strict", script=script)
+                    self.assertEqual(check.returncode, 1, check.stdout + check.stderr)
+                    self.assertIn("after.md", check.stdout)
+                    self.assertNotIn("inside.md", check.stdout)
+                    self.assertIn("after.md", result.stdout)
+                    self.assertNotIn("inside.md", result.stdout)
+                    graph = (self.bundle / "okf-graph.html").read_text(encoding="utf-8")
+                    data, _ = json.JSONDecoder().raw_decode(graph.split("window.__OKF_DATA__ = ", 1)[1])
+                    pairs = {(link["source"], link["target"]) for link in data["links"]}
+                    self.assertIn(("decisions/vendor-the-validator.md", "index.md"), pairs)
 
     def test_missing_bundle_is_a_usage_error(self):
         result = run(SCRIPTS[0], str(self.bundle / "nope"))
