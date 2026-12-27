@@ -15,8 +15,9 @@ the second kind into an Open Knowledge Format bundle.
    - which sessions (names, UUIDs, or "the last N"), on which agent;
    - the target bundle. Read it from `.acdc/okf.json` at the repo root
      (`{"bundle": "<relative path>"}`); if absent, ask once and write the file.
-   - A new bundle root needs an `index.md` whose frontmatter carries
-     `okf_version: "0.2"` and nothing else.
+   - For a new v0.2 bundle, create an `index.md` whose frontmatter carries
+     `okf_version: "0.2"` and nothing else. Preserve the declared version
+     and metadata of an existing bundle. See `okf-write` for v0.3 checks.
 
 2. Resolve the sessions.
 

@@ -326,7 +326,7 @@ function stripCode(body) {
         }
         return line.replace(/`+[^`\n]*`+/g, blank);
       }
-      const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+      const close = /^[ \t]*(`{3,}|~{3,})[ \t]*\r?$/.exec(line);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
       return blank(line);
     })

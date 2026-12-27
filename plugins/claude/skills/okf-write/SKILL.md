@@ -5,9 +5,15 @@ description: Use when the user asks to write, add, or fix a document in a knowle
 
 # Write OKF documents
 
-Open Knowledge Format (OKF) v0.2 is a convention for a directory of markdown
+Open Knowledge Format (OKF) is a convention for a directory of markdown
 files that an agent can read as a knowledge graph. Frontmatter carries the
 metadata; `.md` links in the body are the edges.
+
+This skill ships a **v0.2 checker**. Preserve an existing bundle’s version
+and extension fields. In a [v0.3 bundle](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md#8-index-files),
+keep root metadata such as `title`, `description` and `license`. The bundled
+checker can flag these as M4. Use a matching validator for v0.3 conformance
+and report the limitation if none is available.
 
 ## Procedure
 
@@ -25,7 +31,7 @@ cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.acdc/okf.json"
 mkdir -p .acdc && printf '{"bundle": "%s"}\n' "docs/knowledge" > .acdc/okf.json
 ```
 
-   - A new bundle root needs an `index.md` whose frontmatter carries
+   - For a new v0.2 bundle, create an `index.md` whose frontmatter carries
      `okf_version: "0.2"` and nothing else.
 
 2. Read before writing. List the bundle, read the root `index.md` and two or
@@ -49,6 +55,8 @@ status: draft
 ...body...
 ```
 
+   - Reuse the bundle’s own concept types and tags. A shared tag is a
+     category. Use a Markdown link with explanatory text for a relationship.
    - Filenames are lowercase kebab-case and end in `.md`.
    - Link related documents with `.md` links in the body. A link is the edge —
      a document nothing links to is an orphan.
@@ -59,7 +67,7 @@ status: draft
    - **Never put frontmatter on a non-root `index.md` or on any `log.md`.**
      Those are reserved files: an index is a listing, not a concept. Frontmatter
      there is a hard conformance error (M4). Only the bundle-root `index.md` may
-     carry frontmatter, and only `okf_version`.
+     carry frontmatter. In v0.2 it may contain only `okf_version`.
    - Add the new document to the listing in its directory's `index.md`.
 
 4. Validate, and fix what it reports.
@@ -70,7 +78,7 @@ status: draft
 <skill-dir>/scripts/okf_check.sh <bundle> --graph       # writes <bundle>/okf-graph.html
 ```
 
-   - Errors (`M*`) are conformance failures — fix every one before reporting.
+   - For v0.2 bundles, errors (`M*`) are conformance failures — fix every one before reporting.
    - Warnings (`S*`) are quality lint: unresolved links, orphan concepts, an
      index that does not list a sibling. Fix the ones your change caused.
    - Requires `node` on PATH. The validator is vendored under `scripts/vendor/`;
